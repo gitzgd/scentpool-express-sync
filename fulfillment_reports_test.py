@@ -19,6 +19,35 @@ from special_shipments_test import seed, payload, expect_error
 RANGE = {"date_from":"2026-10-01","date_to":"2026-10-10"}
 
 
+def reference_report(db, user, query):
+    """Pre-optimization multi-query path, with no early date pruning.
+
+    Compare all public fields except generation time, not just headline totals.
+    This intentionally keeps the old work duplicated for regression evidence.
+    """
+    filters = filters_for(user, query)
+    with db.connect_readonly() as conn:
+        conn.execute("BEGIN")
+        r = Report(conn, user, filters)
+        predicate = " AND (report_day(s.shipped_at) BETWEEN :date_from AND :date_to OR report_day(s.shipped_at) IS NULL)"
+        assert predicate in r.cte
+        r.cte = r.cte.replace(predicate, "").replace(" AS MATERIALIZED (", " AS (").replace("LIMIT -1 OFFSET 0", "")
+        sql = r.products_sql(filters["view"] == "daily_products")
+        total = r.execute(f"SELECT COUNT(*) FROM ({sql})").fetchone()[0]
+        size = filters["page_size"]; pages = max(1, (total + size - 1) // size)
+        page = min(filters["page"], pages)
+        return {"rows": [dict(x) for x in r.execute(sql + " LIMIT :limit OFFSET :offset", limit=size, offset=(page-1)*size)],
+            "pagination": {"page":page,"page_size":size,"total":total,"total_pages":pages},
+            "summary":r.summary(), "daily":list(r.daily()), "quality":r.quality()}
+
+
+def assert_reference(db, user, query):
+    actual = read_report(db, user, query)
+    expected = reference_report(db, user, query)
+    assert {key:actual[key] for key in expected} == expected, query
+    return actual
+
+
 def shipment(db, users, code, channel="kunming", *, user="store", day="2026-10-08", quantity=3, special=False):
     with patch("database.now_text",return_value=f"{day}T12:00:00+08:00"):
         data = payload("influencer" if user=="team" else "resend", cooperation_subject="INTERNAL_ONLY_SYNTHETIC" if user=="team" else "", items=[{"barcode":"DEMO-PRODUCT","quantity":quantity},
@@ -94,7 +123,7 @@ def main():
         b,_=shipment(db,users,"B1","banna",quantity=2,day="2026-10-09")
         shipment(db,users,"OTHER","banna",user="other",quantity=4)
         shipment(db,users,"COOP",user="team",quantity=1,special=True)
-        report=lambda **kw:read_report(db,users["admin"],{**RANGE,**kw})
+        report=lambda **kw:assert_reference(db,users["admin"],{**RANGE,**kw})
         data=report()
         assert data["summary"]=={"orders":4,"product_kinds":1,"product_quantity":10,"material_quantity":2,"waiting_orders":4}
         assert len(data["daily"])==10 and data["daily"][0]["orders"]==0
@@ -161,6 +190,19 @@ def main():
             conn.execute("UPDATE shipments SET shipped_at='' WHERE id=?",(b["id"],))
         assert report()["quality"]["undated_all_time"]==1
         assert report()["summary"]["orders"]==3
+        # Early date pruning must keep global undated warnings, channel-unknown
+        # counts, latest filtered names, all ownership scopes and clamped pages.
+        for user in users.values():
+            for channel in ("all", "banna", "kunming"):
+                for view in ("summary", "daily_products"):
+                    for search in ("", "历史", "=合成", "NO-MATCH"):
+                        assert_reference(db, user, {**RANGE,"channel":channel,"view":view,"q":search,"page":999,"page_size":1})
+        for value in ("bad-time", "2026-10-11T00:01:00+08:00", "2026-09-30T23:59:59+08:00", "2026-10-08T13:00:00+09:00"):
+            with db.connect() as conn:
+                conn.execute("UPDATE shipments SET shipped_at=? WHERE id=?",(value,b["id"]))
+            report(date_from="2026-10-08",date_to="2026-10-08")
+        with db.connect() as conn:
+            conn.execute("UPDATE shipments SET shipped_at='' WHERE id=?",(b["id"],))
         output,_=export_report(db,users["admin"],{**RANGE,"page_size":1},directory)
         with zipfile.ZipFile(output) as z:
             for name in z.namelist():

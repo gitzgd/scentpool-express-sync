@@ -195,6 +195,9 @@ python3 manage.py --db /绝对路径/scentpool.db repair-shipment-times
 python3 -m py_compile server.py database.py manage.py smoke_test.py tracking.py shipping.py label_pdf.py
 node --check static/app.js
 python3 shipment_time_integrity_test.py
+node frontend_submit_test.js
+node frontend_reports_test.js
+node frontend_reliability_test.js
 python3 smoke_test.py
 ```
 
