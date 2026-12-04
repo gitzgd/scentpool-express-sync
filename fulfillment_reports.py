@@ -141,10 +141,12 @@ class Report:
                 CASE WHEN i.item_kind='material' THEN json_array('material',i.product_name,i.material_spec)
                     ELSE json_array('product',i.product_barcode) END AS item_key
             FROM eligible e JOIN shipment_items i ON i.shipment_id=e.id WHERE {match}
-        ), names AS (
+        ), ranked_names AS (
             SELECT item_key,product_name,product_category,
                 ROW_NUMBER() OVER (PARTITION BY item_key ORDER BY report_time(shipped_at) DESC,id DESC,item_id DESC) AS rn
             FROM lines
+        ), names AS MATERIALIZED (
+            SELECT * FROM ranked_names WHERE rn=1 LIMIT -1 OFFSET 0
         ), variants AS (
             SELECT item_key,COUNT(DISTINCT product_name) AS name_count FROM lines GROUP BY item_key
         ) """
@@ -237,7 +239,7 @@ class Report:
             (SELECT {summary_json} FROM ({self.SUMMARY_SQL})) AS summary_json,
             (SELECT json_group_array({daily_json}) FROM ({self.DAILY_SQL})) AS daily_json,
             (SELECT {quality_json} FROM ({self.QUALITY_SQL})) AS quality_json
-            FROM totals""").fetchone()
+            FROM totals""", page=min(self.filters["page"], 2**63-1)).fetchone()
         total = bundle["total"]
         size = self.filters["page_size"]; pages = max(1, (total + size - 1) // size)
         page = min(self.filters["page"], pages)

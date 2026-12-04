@@ -31,6 +31,9 @@ def reference_report(db, user, query):
         r = Report(conn, user, filters)
         predicate = " AND (report_day(s.shipped_at) BETWEEN :date_from AND :date_to OR report_day(s.shipped_at) IS NULL)"
         assert predicate in r.cte
+        filtered_names = "), names AS MATERIALIZED (\n            SELECT * FROM ranked_names WHERE rn=1 LIMIT -1 OFFSET 0\n        "
+        assert filtered_names in r.cte
+        r.cte = r.cte.replace(filtered_names, "").replace("ranked_names AS (", "names AS (")
         r.cte = r.cte.replace(predicate, "").replace(" AS MATERIALIZED (", " AS (").replace("LIMIT -1 OFFSET 0", "")
         sql = r.products_sql(filters["view"] == "daily_products")
         total = r.execute(f"SELECT COUNT(*) FROM ({sql})").fetchone()[0]
@@ -125,6 +128,11 @@ def main():
         shipment(db,users,"COOP",user="team",quantity=1,special=True)
         report=lambda **kw:assert_reference(db,users["admin"],{**RANGE,**kw})
         data=report()
+        with db.connect_readonly() as conn:
+            r=Report(conn,users["admin"],filters_for(users["admin"],RANGE))
+            name_count=r.execute("SELECT COUNT(*) FROM names").fetchone()[0]
+            assert name_count==r.execute("SELECT COUNT(DISTINCT item_key) FROM lines").fetchone()[0]
+            assert name_count<r.execute("SELECT COUNT(*) FROM ranked_names").fetchone()[0]
         assert data["summary"]=={"orders":4,"product_kinds":1,"product_quantity":10,"material_quantity":2,"waiting_orders":4}
         assert len(data["daily"])==10 and data["daily"][0]["orders"]==0
         assert report(channel="banna")["summary"]["orders"]==2
@@ -137,6 +145,7 @@ def main():
         assert report(page_size=1)["pagination"]["total"]==5
         assert len(report(page_size=1)["rows"])==1
         assert report(page=999,page_size=1)["pagination"]["page"]==5
+        assert report(page=10**100,page_size=1)["pagination"]["page"]==5
         for options in ({"channel":"unknown"},{"date_from":"2026-02-30"},{"date_to":"2025-01-01"},{"page_size":51},{"store_id":"nope"},{"view":"bad"}):
             expect_error(lambda:report(**options),400)
         expect_error(lambda:read_report(db,users["store"],{**RANGE,"store_id":users["other"]["store_id"]}),403)
