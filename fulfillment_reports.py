@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import shutil
@@ -90,9 +91,15 @@ class Report:
         conn.create_function("report_fold", 1, lambda v: str(v or "").casefold(), deterministic=True)
         match = "(:search='' OR instr(report_fold(i.product_name),:search)>0 OR instr(report_fold(i.product_barcode),:search)>0)"
         where.append(f"EXISTS (SELECT 1 FROM shipment_items i WHERE i.shipment_id=s.id AND {match})")
+        # Out-of-range dated rows cannot contribute to any statistic. Undated
+        # rows must remain: their quality warning intentionally spans all dates.
+        where.append("(report_day(s.shipped_at) BETWEEN :date_from AND :date_to OR report_day(s.shipped_at) IS NULL)")
         # Inspect only the profile identifier inside private snapshots. A current
         # request can have repeated attempts, but must have one consistent origin.
-        self.cte = f"""WITH scoped AS (
+        # OFFSET 0 also prevents flattening on older SQLite (3.37) which can
+        # otherwise reevaluate date UDFs through each downstream join even with
+        # the MATERIALIZED hint. -1 is unbounded: it must never truncate rows.
+        self.cte = f"""WITH scoped AS MATERIALIZED (
             SELECT s.id,s.store_id,s.store_name_snapshot,st.kind AS store_kind,
                 s.shipped_at,s.shipped_at_quality,s.shipped_at_source,s.booking_status,s.tracking_no,
                 s.booking_request_id,s.tracking_status,s.tracking_state_code,
@@ -104,6 +111,7 @@ class Report:
                         AND report_time(s.tracking_signed_at)>=report_time(s.shipped_at)))
                     THEN 1 ELSE 0 END AS valid_time
             FROM shipments s JOIN stores st ON st.id=s.store_id WHERE {' AND '.join(where)}
+            LIMIT -1 OFFSET 0
         ), evidence AS (
             SELECT s.id,COUNT(b.id) AS attempts,
                 COUNT(DISTINCT CASE WHEN json_valid(b.settings_snapshot_json)
@@ -118,7 +126,7 @@ class Report:
             FROM scoped s LEFT JOIN shipping_batch_items b
                 ON b.shipment_id=s.id AND b.request_id=s.booking_request_id
                 AND s.booking_request_id<>'' AND b.status='成功' GROUP BY s.id
-        ), classified AS (
+        ), classified AS MATERIALIZED (
             SELECT s.*, CASE WHEN e.attempts>0 AND e.origins=1 AND e.bad=0
                 AND s.booking_status='已出单' AND s.tracking_no<>''
                 THEN e.channel ELSE 'unknown' END AS channel
@@ -127,16 +135,18 @@ class Report:
             SELECT * FROM classified WHERE valid_time=1 AND channel IN ('banna','kunming')
                 AND day BETWEEN :date_from AND :date_to
                 AND (:channel='all' OR channel=:channel)
-        ), lines AS (
+        ), lines AS MATERIALIZED (
             SELECT e.*,i.id AS item_id,i.item_kind,i.product_barcode,i.product_name,
                 i.product_category,i.material_spec,i.quantity,
                 CASE WHEN i.item_kind='material' THEN json_array('material',i.product_name,i.material_spec)
                     ELSE json_array('product',i.product_barcode) END AS item_key
             FROM eligible e JOIN shipment_items i ON i.shipment_id=e.id WHERE {match}
-        ), names AS (
+        ), ranked_names AS (
             SELECT item_key,product_name,product_category,
                 ROW_NUMBER() OVER (PARTITION BY item_key ORDER BY report_time(shipped_at) DESC,id DESC,item_id DESC) AS rn
             FROM lines
+        ), names AS MATERIALIZED (
+            SELECT * FROM ranked_names WHERE rn=1 LIMIT -1 OFFSET 0
         ), variants AS (
             SELECT item_key,COUNT(DISTINCT product_name) AS name_count FROM lines GROUP BY item_key
         ) """
@@ -149,20 +159,23 @@ class Report:
                 raise AppError("统计查询超过安全时间，请缩小日期范围后重试。订单未被修改。", 503) from None
             raise
 
-    def summary(self):
-        return dict(self.execute("""SELECT COUNT(DISTINCT id) AS orders,
+    SUMMARY_SQL = """SELECT COUNT(DISTINCT id) AS orders,
             COUNT(DISTINCT CASE WHEN item_kind='product' THEN item_key END) AS product_kinds,
             COALESCE(SUM(CASE WHEN item_kind='product' THEN quantity ELSE 0 END),0) AS product_quantity,
             COALESCE(SUM(CASE WHEN item_kind='material' THEN quantity ELSE 0 END),0) AS material_quantity,
             COUNT(DISTINCT CASE WHEN tracking_status IN ('等待揽收','待揽收')
-                THEN id END) AS waiting_orders FROM lines""").fetchone())
+                THEN id END) AS waiting_orders FROM lines"""
 
-    def daily(self):
-        found = {(r["day"], r["channel"]): dict(r) for r in self.execute("""SELECT day,channel,
-            COUNT(DISTINCT id) AS orders,
-            SUM(CASE WHEN item_kind='product' THEN quantity ELSE 0 END) AS product_quantity,
-            SUM(CASE WHEN item_kind='material' THEN quantity ELSE 0 END) AS material_quantity
-            FROM lines GROUP BY day,channel""")}
+    def summary(self):
+        return dict(self.execute(self.SUMMARY_SQL).fetchone())
+
+    DAILY_SQL = """SELECT day,channel,COUNT(DISTINCT id) AS orders,
+        SUM(CASE WHEN item_kind='product' THEN quantity ELSE 0 END) AS product_quantity,
+        SUM(CASE WHEN item_kind='material' THEN quantity ELSE 0 END) AS material_quantity
+        FROM lines GROUP BY day,channel"""
+
+    def daily(self, rows=None):
+        found = {(r["day"], r["channel"]): dict(r) for r in (self.execute(self.DAILY_SQL) if rows is None else rows)}
         current = date.fromisoformat(self.filters["date_from"])
         end = date.fromisoformat(self.filters["date_to"])
         while current <= end:
@@ -178,8 +191,7 @@ class Report:
             if current == end: break
             current += timedelta(days=1)
 
-    def quality(self):
-        return dict(self.execute("""SELECT
+    QUALITY_SQL = """SELECT
             COALESCE(SUM(CASE WHEN day BETWEEN :date_from AND :date_to AND channel='unknown' THEN 1 ELSE 0 END),0) AS unknown_channel,
             COALESCE(SUM(CASE WHEN day BETWEEN :date_from AND :date_to AND valid_time=0
                 AND (:channel='all' OR channel=:channel) THEN 1 ELSE 0 END),0) AS invalid_time,
@@ -190,30 +202,54 @@ class Report:
             COALESCE(SUM(CASE WHEN valid_time=1 AND channel IN ('banna','kunming')
                 AND day BETWEEN :date_from AND :date_to AND (:channel='all' OR channel=:channel)
                 AND shipped_at_quality NOT IN ('exact','estimated') THEN 1 ELSE 0 END),0) AS unclassified_time
-            FROM classified""").fetchone())
+            FROM classified"""
 
-    def products_sql(self, daily=False):
+    def quality(self):
+        return dict(self.execute(self.QUALITY_SQL).fetchone())
+
+    def products_sql(self, daily=False, *, sort_key=False):
         day = "l.day" if daily else "''"
         return f"""SELECT {day} AS date,l.channel,l.store_id,MAX(l.store_name_snapshot) AS store_name,
             l.store_kind,l.item_kind,l.product_barcode,n.product_name,n.product_category,l.material_spec,
             SUM(l.quantity) AS quantity,COUNT(DISTINCT l.id) AS orders,(v.name_count>1) AS name_changed
+            {',l.item_key AS sort_key' if sort_key else ''}
             FROM lines l JOIN names n ON n.item_key=l.item_key AND n.rn=1
             JOIN variants v ON v.item_key=l.item_key
             GROUP BY {day},l.channel,l.store_id,l.item_key
             ORDER BY date DESC,l.channel,l.store_id,l.item_kind,l.item_key"""
 
     def result(self):
-        sql = self.products_sql(self.filters["view"] == "daily_products")
-        total = self.execute(f"SELECT COUNT(*) FROM ({sql})").fetchone()[0]
+        sql = self.products_sql(self.filters["view"] == "daily_products", sort_key=True)
+        # One statement shares the scoped/evidence/lines CTEs across all views.
+        # No process cache: each request still reads its own current DB snapshot.
+        def object_sql(columns):
+            return "json_object(" + ",".join(f"'{c}',{c}" for c in columns.split()) + ")"
+        product_json = object_sql("date channel store_id store_name store_kind item_kind product_barcode product_name product_category material_spec quantity orders name_changed")
+        summary_json = object_sql("orders product_kinds product_quantity material_quantity waiting_orders")
+        daily_json = object_sql("day channel orders product_quantity material_quantity")
+        quality_json = object_sql("unknown_channel invalid_time undated_all_time estimated_time unclassified_time")
+        bundle = self.execute(f""", products AS ({sql}),
+            totals AS (SELECT COUNT(*) AS total FROM products)
+            SELECT total,
+            (SELECT json_group_array({product_json}) FROM (
+                SELECT * FROM products ORDER BY date DESC,channel,store_id,item_kind,sort_key
+                LIMIT :page_size OFFSET
+                    ((MIN(:page,MAX(1,(SELECT (total+:page_size-1)/:page_size FROM totals)))-1)*:page_size)
+            )) AS rows_json,
+            (SELECT {summary_json} FROM ({self.SUMMARY_SQL})) AS summary_json,
+            (SELECT json_group_array({daily_json}) FROM ({self.DAILY_SQL})) AS daily_json,
+            (SELECT {quality_json} FROM ({self.QUALITY_SQL})) AS quality_json
+            FROM totals""", page=min(self.filters["page"], 2**63-1)).fetchone()
+        total = bundle["total"]
         size = self.filters["page_size"]; pages = max(1, (total + size - 1) // size)
         page = min(self.filters["page"], pages)
-        rows = [dict(r) for r in self.execute(sql + " LIMIT :limit OFFSET :offset", limit=size, offset=(page-1)*size)]
+        rows = json.loads(bundle["rows_json"])
         # Includes inactive stores with history; never leaks other store choices to staff.
         scope = "WHERE id=?" if self.staff_store else ""
         stores = [dict(r) for r in self.conn.execute(f"SELECT id,name,kind FROM stores {scope} ORDER BY id", (self.staff_store,) if self.staff_store else ())]
         return {"generated_at": datetime.now(APP_TZ).isoformat(timespec="seconds"), "timezone": "Asia/Shanghai",
-            "policy": POLICY, "filters": self.filters, "summary": self.summary(), "daily": list(self.daily()),
-            "rows": rows, "stores": stores, "quality": self.quality(),
+            "policy": POLICY, "filters": self.filters, "summary": json.loads(bundle["summary_json"]), "daily": list(self.daily(json.loads(bundle["daily_json"]))),
+            "rows": rows, "stores": stores, "quality": json.loads(bundle["quality_json"]),
             "pagination": {"page": page,"page_size":size,"total":total,"total_pages":pages}}
 
 

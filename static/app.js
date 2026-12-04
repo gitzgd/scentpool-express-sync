@@ -1363,6 +1363,33 @@ function renderSubmitSummary() {
   `;
 }
 
+function renderSubmitItemRows() {
+  return state.submitItems.map((item, index) => `
+    <div class="item-row" data-item-row="${index}">
+      <select class="select" data-item-category="${index}" aria-label="货品分类">${categoryOptions(item.category)}</select>
+      <select class="select" data-item-product="${index}" aria-label="货品名称">${productOptions(item.category, item.barcode)}</select>
+      <input class="input" type="number" min="1" step="1" value="${escapeHtml(item.quantity || 1)}" data-item-quantity="${index}" aria-label="数量" />
+      <button class="btn danger small" type="button" data-remove-item="${index}">删</button>
+    </div>`).join("");
+}
+
+async function loadSubmitRecent(currentView) {
+  const panel = document.getElementById("submitRecent");
+  if (!panel) return;
+  panel.innerHTML = '<div class="section-title"><h2>近期记录</h2></div><p class="muted" role="status">正在读取近期记录，不影响填写和提交。</p>';
+  try {
+    const recent = await api("/api/shipments?page=1&page_size=6");
+    currentView();
+    panel.innerHTML = `<div class="section-title"><h2>近期记录</h2><span class="count-pill">最近 ${recent.shipments.length} 单</span></div>${renderMiniShipments(recent.shipments)}`;
+    bindTrackingDetails(panel);
+  } catch (error) {
+    try { currentView(); } catch (_) { return; }
+    if (error instanceof StaleViewError) return;
+    panel.innerHTML = '<div class="section-title"><h2>近期记录</h2></div><p class="muted" role="status">近期记录读取失败，不影响填写和提交。</p><button class="btn secondary small" type="button" id="retrySubmitRecent">重试读取</button>';
+    document.getElementById("retrySubmitRecent")?.addEventListener("click", () => loadSubmitRecent(currentView));
+  }
+}
+
 async function renderSubmit() {
   const currentView = beginView();
   await ensureProductsGrouped();
@@ -1385,24 +1412,8 @@ async function renderSubmit() {
         </div>
       `;
 
-  const itemRows = state.submitItems
-    .map(
-      (item, index) => `
-        <div class="item-row" data-item-row="${index}">
-          <select class="select" data-item-category="${index}" aria-label="货品分类">
-            ${categoryOptions(item.category)}
-          </select>
-          <select class="select" data-item-product="${index}" aria-label="货品名称">
-            ${productOptions(item.category, item.barcode)}
-          </select>
-          <input class="input" type="number" min="1" step="1" value="${escapeHtml(item.quantity || 1)}" data-item-quantity="${index}" aria-label="数量" />
-          <button class="btn danger small" type="button" data-remove-item="${index}">删</button>
-        </div>
-      `
-    )
-    .join("");
+  const itemRows = renderSubmitItemRows();
 
-  const recent = await api("/api/shipments").catch(() => ({ shipments: [] }));
   const content = `
     ${pageHead("新建发货", "门店提交后，总部会在发货后台同步看到。", `<span class="count-pill">${categories().length} 个分类</span>`)}
     <div class="grid-2">
@@ -1448,15 +1459,13 @@ async function renderSubmit() {
         ${renderSubmitSummary()}
       </aside>
     </div>
-    <section class="panel panel-pad" style="margin-top: 16px;">
-      <div class="section-title"><h2>近期记录</h2><span class="count-pill">${recent.shipments.length}</span></div>
-      ${renderMiniShipments(recent.shipments.slice(0, 6))}
-    </section>
+    <section class="panel panel-pad" id="submitRecent" style="margin-top: 16px;"></section>
   `;
   currentView();
   document.getElementById("app").innerHTML = shell(content);
   bindCommon();
   bindSubmit();
+  void loadSubmitRecent(currentView);
 }
 
 function renderMiniShipments(shipments) {
@@ -1555,14 +1564,27 @@ function renderItemLines(items) {
     .join("");
 }
 
-function bindSubmit() {
+function updateSubmitSummary() {
+  const aside = document.querySelector("aside.panel");
+  if (aside) aside.innerHTML = `<div class="section-title"><h2>本次明细</h2></div>${renderSubmitSummary()}`;
+}
+
+function updateSubmitItems() {
+  document.getElementById("itemsBox").innerHTML = renderSubmitItemRows();
+  bindSubmitItems();
+  updateSubmitSummary();
+}
+
+function bindSubmitItems() {
   document.querySelectorAll("[data-item-category]").forEach((node) => {
     node.addEventListener("change", (event) => {
       const index = Number(event.currentTarget.dataset.itemCategory);
       captureSubmitDraft();
       state.submitItems[index].category = event.currentTarget.value;
       state.submitItems[index].barcode = "";
-      render();
+      const product = document.querySelector(`[data-item-product="${index}"]`);
+      product.innerHTML = productOptions(state.submitItems[index].category, "");
+      updateSubmitSummary();
     });
   });
   document.querySelectorAll("[data-item-product]").forEach((node) => {
@@ -1570,17 +1592,14 @@ function bindSubmit() {
       const index = Number(event.currentTarget.dataset.itemProduct);
       captureSubmitDraft();
       state.submitItems[index].barcode = event.currentTarget.value;
-      render();
+      updateSubmitSummary();
     });
   });
   document.querySelectorAll("[data-item-quantity]").forEach((node) => {
     node.addEventListener("input", (event) => {
       const index = Number(event.currentTarget.dataset.itemQuantity);
       state.submitItems[index].quantity = Math.max(1, Number(event.currentTarget.value || 1));
-      const aside = document.querySelector("aside.panel");
-      if (aside) {
-        aside.innerHTML = `<div class="section-title"><h2>本次明细</h2></div>${renderSubmitSummary()}`;
-      }
+      updateSubmitSummary();
     });
   });
   document.querySelectorAll("[data-remove-item]").forEach((node) => {
@@ -1589,13 +1608,17 @@ function bindSubmit() {
       captureSubmitDraft();
       state.submitItems.splice(index, 1);
       if (!state.submitItems.length) state.submitItems.push({ category: "", barcode: "", quantity: 1 });
-      render();
+      updateSubmitItems();
     });
   });
+}
+
+function bindSubmit() {
+  bindSubmitItems();
   document.getElementById("addItemBtn").addEventListener("click", () => {
     captureSubmitDraft();
     state.submitItems.push({ category: "", barcode: "", quantity: 1 });
-    render();
+    updateSubmitItems();
   });
   document.getElementById("shipmentForm").addEventListener("submit", async (event) => {
     event.preventDefault();

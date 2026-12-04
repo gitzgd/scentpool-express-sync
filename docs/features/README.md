@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 身份与权限 | 总部/门店登录、会话、门店数据隔离 | `server.py`, `database.py` |
 | 门店与商品 | 门店维护、商品维护、Excel 导入、条码标识 | `database.py`, `xlsx_importer.py`, `static/app.js` |
-| [发货单](shipment-pagination.md) | 门店创建、服务端分页看板、筛选、编辑限制、总部处理 | `database.py`, `server.py`, `static/app.js` |
+| [发货单](shipment-pagination.md) | 门店创建、选品局部即时更新、近期记录独立读取、服务端分页看板、筛选、编辑限制、总部处理 | `database.py`, `server.py`, `static/app.js` |
 | [收件信息编辑](recipient-editing.md) | 总部/本店待处理订单姓名电话地址编辑、取号锁定、并发冲突与旧预览保护 | `database.py`, `server.py`, `static/app.js` |
 | [售后与合作发货](special-shipments.md) | 补发/换货/博主/样品分类、合作团队隔离、同店关联、临时物料、幂等提交和分类统计 | `shipment_types.py`, `database.py`, `server.py`, `static/special.js` |
 | [退货单](return-carrier-autodetect.md) | 门店创建、快递公司自动识别、总部看板、商品快照、退货物流 | `database.py`, `tracking.py`, `server.py`, `static/app.js` |
@@ -14,7 +14,7 @@
 | 物流 | 快递100查询、自动/手动同步、签收更新 | `tracking.py`, `server.py` |
 | [电子面单与发货方案](fulfillment-profiles.md) | 昆明中通/昆明顺丰/版纳圆通手动选择且保留跨页勾选、顺丰取号描述与商品区分离、菜鸟授权、模板保护、网点余额、不可变批次配置、取消、复打 | `fulfillment_profiles.py`, `shipping.py`, `database.py`, `server.py` |
 | 打印 | 待打印选择、PDF 合并、打印状态、单张复打；线香“雨林与苔藓”缩略时固定为“雨林苔藓”，不与“雨林古檀”混淆 | `shipping.py`, `label_pdf.py`, `server.py`, `static/app.js` |
-| [双渠道发货统计](fulfillment-reports.md) | 版纳/昆明、门店商品/每日汇总、有效面单取消联动、只读权限与四表 Excel | `fulfillment_reports.py`, `static/reports.js`, `server.py` |
+| [双渠道发货统计](fulfillment-reports.md) | 版纳/昆明、门店商品/每日汇总、有效面单取消联动、只读共享聚合提速与四表 Excel | `fulfillment_reports.py`, `static/reports.js`, `server.py` |
 | [任务可靠性与失败提示](task-reliability.md) | 面单短暂故障重试、中断恢复、分类异常角标、60 秒刷新、人工确认与操作指引 | `database.py`, `shipping.py`, `server.py`, `static/app.js` |
 | [操作体验与后台稳定性](experience-reliability.md) | 分阶段开发：局部更新、输入保护、持久查询、分页范围一致性、容量保护及证据完整性 | `tracking_queue.py`, `database.py`, `server.py`, `static/app.js` |
 | [脱敏业务日报](daily-audit.md) | 独立 Bearer 鉴权、只读汇总、历史日末、脱敏失败与时间证据、连接双采样/容量基线、高精度打印时间、延迟套餐限制分类及网站状态/采集完整性分离 | `database.py`, `server.py`, `tools/scentpool_daily_audit_probe.py`, `daily_audit_test.py`, `daily_audit_probe_test.py` |
