@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from database import APP_TZ, AppError, Database, timestamp_value
+from database import APP_TZ, DISPLAY_JOIN, AppError, Database, timestamp_value
 from shipment_types import SHIPMENT_TYPES
 from bounded_exports import EXPORT_SECONDS, MAX_EXPORT_BYTES, MAX_SNAPSHOT_BYTES
 
@@ -89,8 +89,14 @@ class Report:
             where.append("s.shipment_type=:shipment_type")
         self.params["search"] = filters["q"].casefold()
         conn.create_function("report_fold", 1, lambda v: str(v or "").casefold(), deterministic=True)
-        match = "(:search='' OR instr(report_fold(i.product_name),:search)>0 OR instr(report_fold(i.product_barcode),:search)>0)"
-        where.append(f"EXISTS (SELECT 1 FROM shipment_items i WHERE i.shipment_id=s.id AND {match})")
+        match = "1"
+        search_join = ""
+        if self.params["search"]:
+            search_join = DISPLAY_JOIN
+            match = """(instr(report_fold(i.product_name),:search)>0
+                OR instr(report_fold(i.product_barcode),:search)>0
+                OR instr(report_fold(dn.name),:search)>0)"""
+        where.append(f"EXISTS (SELECT 1 FROM shipment_items i {search_join} WHERE i.shipment_id=s.id AND {match})")
         # Out-of-range dated rows cannot contribute to any statistic. Undated
         # rows must remain: their quality warning intentionally spans all dates.
         where.append("(report_day(s.shipped_at) BETWEEN :date_from AND :date_to OR report_day(s.shipped_at) IS NULL)")
@@ -136,11 +142,12 @@ class Report:
                 AND day BETWEEN :date_from AND :date_to
                 AND (:channel='all' OR channel=:channel)
         ), lines AS MATERIALIZED (
-            SELECT e.*,i.id AS item_id,i.item_kind,i.product_barcode,i.product_name,
+            SELECT e.*,i.id AS item_id,i.item_kind,i.product_barcode,i.product_name AS snapshot_name,
+                COALESCE(dn.name,i.product_name) AS product_name,
                 i.product_category,i.material_spec,i.quantity,
                 CASE WHEN i.item_kind='material' THEN json_array('material',i.product_name,i.material_spec)
                     ELSE json_array('product',i.product_barcode) END AS item_key
-            FROM eligible e JOIN shipment_items i ON i.shipment_id=e.id WHERE {match}
+            FROM eligible e JOIN shipment_items i ON i.shipment_id=e.id {DISPLAY_JOIN} WHERE {match}
         ), ranked_names AS (
             SELECT item_key,product_name,product_category,
                 ROW_NUMBER() OVER (PARTITION BY item_key ORDER BY report_time(shipped_at) DESC,id DESC,item_id DESC) AS rn
@@ -148,7 +155,8 @@ class Report:
         ), names AS MATERIALIZED (
             SELECT * FROM ranked_names WHERE rn=1 LIMIT -1 OFFSET 0
         ), variants AS (
-            SELECT item_key,COUNT(DISTINCT product_name) AS name_count FROM lines GROUP BY item_key
+            SELECT item_key,COUNT(DISTINCT snapshot_name)>1 OR MAX(product_name<>snapshot_name) AS changed
+            FROM lines GROUP BY item_key
         ) """
 
     def execute(self, sql, **params):
@@ -211,7 +219,7 @@ class Report:
         day = "l.day" if daily else "''"
         return f"""SELECT {day} AS date,l.channel,l.store_id,MAX(l.store_name_snapshot) AS store_name,
             l.store_kind,l.item_kind,l.product_barcode,n.product_name,n.product_category,l.material_spec,
-            SUM(l.quantity) AS quantity,COUNT(DISTINCT l.id) AS orders,(v.name_count>1) AS name_changed
+            SUM(l.quantity) AS quantity,COUNT(DISTINCT l.id) AS orders,v.changed AS name_changed
             {',l.item_key AS sort_key' if sort_key else ''}
             FROM lines l JOIN names n ON n.item_key=l.item_key AND n.rn=1
             JOIN variants v ON v.item_key=l.item_key
@@ -310,6 +318,7 @@ def export_report(db, user, query, directory, *, workbook_template=None):
         headers = ["发货渠道","门店／团队","归属类型","明细类型","商品条码","商品名称","品类","物料规格","数量","涉及订单数","名称提示"]
         selected_store = conn.execute("SELECT name FROM stores WHERE id=?", (filters["store_id"],)).fetchone() if filters["store_id"] else None
         notes = [["统计口径",POLICY],["快照时间",generated],["时区","Asia/Shanghai"],
+            ["商品名称","已核对的共用编码显示目录现名；其余使用期间最近的订单名称。旧名搜索仅匹配含该名称的明细。"],
             ["发货渠道",CHANNELS.get(filters["channel"],"全部（版纳＋昆明）")],
             ["开始日期",filters["date_from"]],["结束日期",filters["date_to"]],
             ["归属范围",selected_store[0] if selected_store else ("所选归属无记录" if filters["store_id"] else "权限范围内全部门店／团队")],

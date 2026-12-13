@@ -184,6 +184,35 @@ def verify_password(password: str, stored: str) -> bool:
     return secrets.compare_digest(hash_password(password, salt).split("$", 1)[1], digest)
 
 
+# Read models only. Never substitute catalog text in carrier jobs or inventory events.
+# Qualify products because the reporting CTE also has a relation named products.
+DISPLAY_NAMES_SQL = """(
+    SELECT p.barcode, p.name FROM main.products p
+    JOIN catalog_display_codes d ON d.barcode=p.barcode
+    WHERE p.barcode<>'' AND trim(p.name, ' ' || char(9,10,13,12288))<>''
+)"""
+DISPLAY_JOIN = f"LEFT JOIN {DISPLAY_NAMES_SQL} dn ON i.item_kind='product' AND dn.barcode=i.product_barcode"
+RETURN_DISPLAY_JOIN = f"LEFT JOIN {DISPLAY_NAMES_SQL} dn ON dn.barcode=i.product_barcode"
+
+
+def displayed_item(row):
+    item = dict(row)
+    name = item.pop("catalog_name")
+    if name:
+        item["product_name"] = name
+    return item
+
+
+def product_search(query):
+    # Explicit mode: a normal order-number search must not add unrelated
+    # barcode/name matches to a batch booking preview.
+    found = re.fullmatch(r"商品[:：]\s*(.+)", str(query or "").strip())
+    return found.group(1).strip() if found else ""
+
+
+PRODUCT_MATCH = "(instr(i.product_name,?) OR instr(dn.name,?) OR instr(i.product_barcode,?))"
+
+
 class Database:
     def __init__(self, path: str):
         self.path = path
@@ -304,6 +333,10 @@ class Database:
                     status TEXT NOT NULL DEFAULT '启用',
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS catalog_display_codes (
+                    barcode TEXT PRIMARY KEY NOT NULL REFERENCES products(barcode) ON DELETE CASCADE
+                ) WITHOUT ROWID;
 
                 CREATE TABLE IF NOT EXISTS shipments (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3443,7 +3476,11 @@ class Database:
         if filters.get("date_to"):
             where.append("shipments.order_date <= ?")
             params.append(str(filters["date_to"]))
-        if filters.get("q"):
+        if term := product_search(filters.get("q")):
+            where.append(f"""EXISTS (SELECT 1 FROM shipment_items i {DISPLAY_JOIN}
+                WHERE i.shipment_id=shipments.id AND {PRODUCT_MATCH})""")
+            params.extend([term] * 3)
+        elif filters.get("q"):
             query_text = str(filters["q"]).strip()
             q = f"%{query_text}%"
             business_parts = business_search_parts(query_text)
@@ -3570,13 +3607,14 @@ class Database:
         ids = [row["id"] for row in rows]
         placeholders = ",".join("?" for _ in ids)
         item_rows = conn.execute(
-            f"SELECT * FROM shipment_items WHERE shipment_id IN ({placeholders}) ORDER BY id",
+            f"""SELECT i.*, dn.name AS catalog_name FROM shipment_items i {DISPLAY_JOIN}
+                WHERE i.shipment_id IN ({placeholders}) ORDER BY i.id""",
             ids,
         ).fetchall()
 
         items_by_shipment: Dict[int, List[Dict[str, Any]]] = {}
         for item in item_rows:
-            items_by_shipment.setdefault(item["shipment_id"], []).append(dict(item))
+            items_by_shipment.setdefault(item["shipment_id"], []).append(displayed_item(item))
 
         for row in rows:
             if row["inventory_source_kind"] in INVENTORY_TYPES:
@@ -5118,7 +5156,11 @@ class Database:
         if filters.get("date_to"):
             where.append("datetime(return_orders.created_at) <= datetime(?)")
             params.append(local_day_end(str(filters["date_to"])))
-        if filters.get("q"):
+        if term := product_search(filters.get("q")):
+            where.append(f"""return_orders.id IN (SELECT i.return_order_id FROM return_items i
+                {RETURN_DISPLAY_JOIN} WHERE {PRODUCT_MATCH})""")
+            params.extend([term] * 3)
+        elif filters.get("q"):
             q = f"%{filters['q']}%"
             where.append(
                 """
@@ -5159,13 +5201,14 @@ class Database:
             ids = [row["id"] for row in rows]
             placeholders = ",".join("?" for _ in ids)
             item_rows = conn.execute(
-                f"SELECT * FROM return_items WHERE return_order_id IN ({placeholders}) ORDER BY id",
+                f"""SELECT i.*, dn.name AS catalog_name FROM return_items i {RETURN_DISPLAY_JOIN}
+                    WHERE i.return_order_id IN ({placeholders}) ORDER BY i.id""",
                 ids,
             ).fetchall()
 
         items_by_return: Dict[int, List[Dict[str, Any]]] = {}
         for item in item_rows:
-            items_by_return.setdefault(item["return_order_id"], []).append(dict(item))
+            items_by_return.setdefault(item["return_order_id"], []).append(displayed_item(item))
 
         for row in rows:
             if not (filters.get("id") and str(filters.get("include_tracking_raw")) == "1"):

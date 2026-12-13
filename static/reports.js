@@ -143,7 +143,8 @@ async function renderFulfillmentReport() {
     ${state.user.role==="admin"?'<label>门店／团队<select name="store_id"><option value="">全部门店与团队</option></select></label>':`<label>订单归属<input disabled value="${escapeHtml(state.user.store_name)}"></label>`}
     <label>开始日期<input required type="date" name="date_from" value="${f.date_from}"></label><label>结束日期<input required type="date" name="date_to" value="${f.date_to}"></label>
     <label>发货类型<select name="shipment_type">${option("","全部类型",f.shipment_type)}${Object.entries(SHIPMENT_TYPES).map(([key,[name]])=>option(key,name,f.shipment_type)).join("")}</select></label>
-    <label>商品搜索<input name="q" maxlength="100" value="${escapeHtml(f.q)}" placeholder="商品名称 / 条码"></label><button class="btn primary" type="submit">筛选</button></form>
+    <label>商品搜索<input name="q" maxlength="100" value="${escapeHtml(f.q)}" placeholder="现名 / 原名 / 条码"></label><button class="btn primary" type="submit">筛选</button></form>
+    <p class="report-policy">两平台已核对的商品显示现名。按原名搜索只统计当时使用该名称的明细，核对全部数量请用条码。</p>
     <div class="report-tabs" role="tablist" aria-label="统计视图">${[["daily","每日渠道概览"],["items","门店商品汇总"],["items_daily","每日商品明细"]].map(([key,label])=>`<button class="btn" role="tab" aria-selected="${r.view===key}" data-report-view="${key}">${label}</button>`).join("")}</div>
     <p id="reportStatus" class="report-status" role="status"></p><p id="reportExportStatus" class="report-status" role="status"></p><div id="reportResults"></div></div></section>`);
   bindCommon();

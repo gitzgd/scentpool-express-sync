@@ -5,7 +5,7 @@
 | 领域 | 当前能力 | 主要代码 |
 | --- | --- | --- |
 | 身份与权限 | 总部/门店登录、会话、门店数据隔离 | `server.py`, `database.py` |
-| 门店与商品 | 门店维护、商品维护、Excel 导入、条码标识 | `database.py`, `xlsx_importer.py`, `static/app.js` |
+| 门店与商品 | 门店维护、商品维护、Excel 导入、条码标识、[共用原码的历史名称展示](fulfillment-reports.md) | `database.py`, `xlsx_importer.py`, `static/app.js`, `catalog_names_test.py` |
 | [发货单](shipment-pagination.md) | 门店创建、选品局部即时更新、近期记录独立读取、服务端分页看板、筛选、编辑限制、总部处理 | `database.py`, `server.py`, `static/app.js` |
 | [收件信息编辑](recipient-editing.md) | 总部/本店待处理订单姓名电话地址编辑、取号锁定、并发冲突与旧预览保护 | `database.py`, `server.py`, `static/app.js` |
 | [售后与合作发货](special-shipments.md) | 补发/换货/博主/样品分类、合作团队隔离、同店关联、临时物料、幂等提交和分类统计 | `shipment_types.py`, `database.py`, `server.py`, `static/special.js` |
