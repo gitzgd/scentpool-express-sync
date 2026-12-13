@@ -202,6 +202,7 @@ function shipmentBusinessId(row) {
 }
 
 function bookingEditable(row) {
+  if (row.shipment_group === "inventory") return false;
   return ["未下单", "下单失败", "已取消", ""].includes(String(row.booking_status || ""));
 }
 
@@ -2451,7 +2452,7 @@ function renderShippingBatchPreview() {
       <div class="muted mini" id="batchPreviewLoading" role="status" aria-live="polite"></div>
       <div class="muted mini">可先筛选并勾选订单，再选择发货方案；切换方案保留勾选和当前预览页，不会自动增加手动选择的订单。</div>
       ${preview.profile ? `<div class="notice fulfillment-summary"><strong>${escapeHtml(preview.profile.name)} · ${escapeHtml(preview.profile.express_company)}</strong><br>授权网点：${escapeHtml(preview.profile.tbNet)}<br>寄件：${escapeHtml(preview.profile.sender_name)} · ${escapeHtml(preview.profile.sender_mobile)}<br>${escapeHtml(preview.profile.sender_address)}<br><span class="muted">本批次统一使用此方案；提交后锁定地址、网点与授权。已有面单下载或复打不会换方案。</span></div>` : ""}
-      <div class="notice" id="batchTypeCounts">${Object.entries(preview.type_counts || {}).filter(([, count]) => count).map(([key, count]) => `${SHIPMENT_TYPES[key]?.[0] || key} ${count} 单`).join(" · ")}（预览总量，确认时按实际勾选复核）</div>
+      <div class="notice" id="batchTypeCounts">${Object.entries(preview.type_counts || {}).filter(([, count]) => count).map(([key, count]) => `${BOARD_TYPES[key]?.[0] || key} ${count} 单`).join(" · ")}（预览总量，确认时按实际勾选复核）</div>
       <div class="notice">提交后将立即获取快递单号并生成电子面单，不再创建上门取件预约。</div>
       <div class="batch-order-list">
         ${eligible.map((row) => `
@@ -2761,7 +2762,7 @@ function renderBatchPrintPanel() {
         ${eligible.map((row) => `
           <div class="batch-order-row">
             <input class="batch-order-checkbox" type="checkbox" data-batch-print-select value="${row.id}" aria-label="选择面单 ${escapeHtml(row.business_id)}" ${selectedIds.has(Number(row.id)) ? "checked" : ""} />
-            <div><strong>${escapeHtml(row.business_id)}</strong><div class="muted mini">${escapeHtml(row.store_name_snapshot)} · ${escapeHtml(row.recipient_name)}</div></div>
+            <div>${shipmentTypeBadge(row)} <strong>${escapeHtml(row.business_id)}</strong><div class="muted mini">${escapeHtml(row.store_name_snapshot)} · ${escapeHtml(row.recipient_name)}</div></div>
             <span class="muted mini">${escapeHtml(row.tracking_no)}</span>
           </div>
         `).join("") || `<div class="empty">当前页没有待打印面单</div>`}
@@ -2831,7 +2832,7 @@ async function renderAdmin({ refreshData = true } = {}) {
   const content = `
     ${pageHead(
       "发货后台",
-      "总部统一处理门店提交的发货需求。",
+      "总部统一处理门店与进销存任务。补货和渠道发货请选昆明方案，交接后确认实物发出。",
       `<div class="actions">
         ${renderTaskAlertTrigger()}
         <button class="btn primary" id="previewShippingBatch" type="button">批量打单</button>
@@ -2945,6 +2946,10 @@ function renderAdminShipmentStatusCell(row) {
 }
 
 function renderAdminShipmentShippingCell(row) {
+  if (row.shipment_group === "inventory" && !row.tracking_no) {
+    return row.booking_status === "下单失败" ? `<div class="inline-failure">取号失败：${escapeHtml(row.booking_error || "请核对原批次")}</div>`
+      : '<span class="mini">进销存已核对 · 仅昆明方案</span>';
+  }
   const origin = row.fulfillment_name ? `<div class="mini"><strong>${escapeHtml(row.fulfillment_name)}</strong></div>` : "";
   if (!shipmentShippingEditing(row)) {
     if (!row.tracking_no) return `${origin}<span class="muted">快递平台正在分配单号</span>`;
@@ -3007,13 +3012,21 @@ function renderShipmentActions(row) {
   const editing = shipmentShippingEditing(row);
   const shippedAt = row.shipped_at ? `<div class="muted mini action-time">${escapeHtml(formatDate(row.shipped_at))}</div>` : "";
   if (!bookingEditable(row)) {
-    const canCancel = row.booking_task_id && row.tracking_no && row.status !== "已签收";
+    const inventory = row.shipment_group === "inventory";
+    const canCancel = row.booking_task_id && row.tracking_no && row.status !== "已签收" && !row.physical_shipped_at && !row.cancel_pending;
+    const handoff = !inventory ? "" : row.physical_shipped_at
+      ? `<strong class="mini">实物已发出 · ${escapeHtml(formatDate(row.physical_shipped_at))}</strong>`
+      : row.cancel_pending ? '<strong class="mini">取消结果待核实，暂停实发</strong>'
+      : row.booking_status === "已出单" && row.tracking_no
+        ? `<button class="btn primary small" type="button" data-confirm-handoff="${row.id}" data-version="${row.label_version}" data-number="${escapeHtml(row.tracking_no)}">确认实物发出</button>`
+        : '<span class="mini muted">待成功取号后确认实发</span>';
     return `
       <div class="shipment-actions">
+        ${handoff}
         ${row.label_url ? `<a class="btn secondary small" href="${escapeHtml(row.label_url)}" target="_blank" rel="noopener">查看面单</a>` : ""}
         ${row.label_url && row.label_print_status !== "打印成功" ? `<button class="btn secondary small" data-label-printed="${row.id}" type="button">标记已打印</button>` : ""}
         ${row.label_print_type === "CLOUD" && row.booking_task_id ? `<button class="btn secondary small" data-reprint-label="${row.id}" type="button">复打面单</button>` : ""}
-        ${canCancel ? `<button class="btn danger small" data-cancel-label="${row.id}" type="button">取消并回收面单</button>` : `<span class="muted mini">面单处理中</span>`}
+        ${canCancel ? `<button class="btn danger small" data-cancel-label="${row.id}" data-version="${row.label_version || ""}" type="button">取消并回收面单</button>` : ""}
         ${row.tracking_no ? `<button class="btn secondary small" data-refresh-tracking="${row.id}" type="button">查物流</button>` : ""}
         ${shippedAt}
       </div>
@@ -3120,7 +3133,7 @@ function shippingBatchConfirmationSummary(shipments, total) {
   return {
     total,
     scope: state.batchSelectAll ? "整个筛选范围（包含其他预览页）" : "仅手动勾选的订单（包含跨页勾选）",
-    typeSummary: Object.entries(typeCounts).filter(([, count]) => count > 0).map(([type, count]) => `${SHIPMENT_TYPES[type]?.[0] || "历史未分类"} ${count} 单`).join("、"),
+    typeSummary: Object.entries(typeCounts).filter(([, count]) => count > 0).map(([type, count]) => `${BOARD_TYPES[type]?.[0] || "历史未分类"} ${count} 单`).join("、"),
     companySummary: profileCompany ? `${profileCompany} ${total} 单` : Object.entries(companyCounts).filter(([, count]) => count > 0).map(([company, count]) => `${company} ${count} 单`).join("、"),
     profile: state.batchPreview.profile || null,
   };
@@ -3534,6 +3547,19 @@ function bindAdmin(root = document) {
       }
     });
   });
+  dom.querySelectorAll("[data-confirm-handoff]").forEach(node => {
+    node.addEventListener("click", async () => {
+      const {confirmHandoff, version, number} = node.dataset;
+      if (!confirm(`快递单号：${number}\n请核对包裹已实际交给快递员。仅取号或打印不能确认。确认后将通知进销存，不能再回收面单。确定实物已发出？`)) return;
+      try {
+        await withButtonBusy(node, "确认中…", () => api(`/api/admin/inventory-tasks/${confirmHandoff}/confirm-shipped`, {
+          method:"POST", body: JSON.stringify({label_version: version})
+        }));
+        toast("已记录实物发出，进销存将在同步时读取。");
+        render();
+      } catch (error) { errorToast(error); }
+    });
+  });
   dom.querySelectorAll("[data-cancel-label]").forEach((node) => {
     node.addEventListener("click", async (event) => {
       const id = event.currentTarget.dataset.cancelLabel;
@@ -3542,7 +3568,7 @@ function bindAdmin(root = document) {
         await withButtonBusy(event.currentTarget, "取消中…", () =>
           api(`/api/shipments/${id}/label/cancel`, {
             method: "POST",
-            body: JSON.stringify({ reason: "订单信息需要修改" }),
+            body: JSON.stringify({ reason: "订单信息需要修改", expected_cancel_version: node.dataset.version }),
           })
         );
         toast("面单已由快递100确认取消，可重新加入批量打单。");

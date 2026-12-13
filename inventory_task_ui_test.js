@@ -71,6 +71,24 @@ const { chromium } = require("playwright");
         assert.match(await page.locator("#taskDetails").innerText(), /已取消/);
         assert.equal(await page.locator("#cancelTask").isDisabled(), true);
       }
+      await page.goto(`${origin}/admin`);
+      await page.locator("[data-handoff-filter]").click({timeout: 7000});
+      const confirm = page.locator(`[data-confirm-handoff="${rejected}"]`);
+      await confirm.waitFor({timeout: 7000});
+      await confirm.scrollIntoViewIfNeeded();
+      const handoff = await confirm.boundingBox();
+      assert(handoff.x >= 0 && handoff.x + handoff.width <= width + 1);
+      await page.screenshot({path: path.join(artifacts, `${width}-handoff.png`)});
+      page.once("dialog", dialog => dialog.dismiss());
+      await confirm.click();
+      if (width === 390) {
+        page.once("dialog", dialog => dialog.accept());
+        await confirm.click();
+        await confirm.waitFor({state:"detached",timeout:5000});
+        await page.goto(`${origin}/?inventory_task=${rejected}`);
+        await page.waitForFunction(() => document.getElementById("cancelHint").textContent.includes("实物已发出"));
+        assert.equal(await page.locator("#cancelTask").isDisabled(), true);
+      }
       assert.deepEqual(errors, []); assert.deepEqual(unexpected, []);
       await context.close();
     }

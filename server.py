@@ -167,9 +167,9 @@ def export_rows(shipments: Any) -> list[list[Any]]:
                 row["tracking_signed_at"],
                 row["shipping_note"],
                 row["shipped_at"],
-                {"ordinary": "普通发货", "aftersales": "售后发货", "cooperation": "合作寄送", "legacy": "历史未分类"}.get(row.get("shipment_group"), "历史未分类"),
+                {"ordinary": "普通发货", "aftersales": "售后发货", "cooperation": "合作寄送", "legacy": "历史未分类", "inventory":"进销存"}.get(row.get("shipment_group"), "历史未分类"),
                 row.get("shipment_type_label", "历史未分类"),
-                "合作团队" if row.get("store_kind") == "team" else "实体门店",
+                "进销存" if row.get("shipment_group") == "inventory" else ("合作团队" if row.get("store_kind") == "team" else "实体门店"),
                 row.get("original_business_id") or "", row.get("related_return_id") or "",
             ]
         )
@@ -1105,6 +1105,12 @@ class Handler(RequestReadLimitsMixin, BaseHTTPRequestHandler):
 
         user = self.require_user()
 
+        confirm_task = re.fullmatch(r"/api/admin/inventory-tasks/([1-9][0-9]{0,11})/confirm-shipped", path)
+        if confirm_task and self.command == "POST":
+            self.require_admin(user)
+            from inventory_integration import confirm_physical
+            self.send_json(confirm_physical(DB, int(confirm_task[1]), user, self.read_json().get("label_version")))
+            return
         inventory_task = re.fullmatch(r"/api/admin/inventory-tasks/([1-9][0-9]{0,11})", path)
         if inventory_task and self.command == "GET":
             self.require_admin(user)
@@ -1426,16 +1432,22 @@ class Handler(RequestReadLimitsMixin, BaseHTTPRequestHandler):
             shipment_id = int(path.split("/")[3])
             body = self.read_json()
             booking = DB.booking_for_cancel(shipment_id)
-            if booking.get("inventory_source_kind") != "express":
-                from inventory_integration import cancel_version
+            inventory = booking.get("inventory_source_kind") != "express"
+            if inventory:
+                from inventory_integration import cancel_version, begin_cancel, cancel_rejected
                 if body.get("expected_cancel_version") != cancel_version(booking):
                     raise AppError("库存面单已变化或尚未核对，请从总部任务页刷新后重新确认取消。", 409)
+                begin_cancel(DB, shipment_id, body["expected_cancel_version"])
             result = Kuaidi100LabelClient.from_env().cancel_label(
                 booking,
                 DB.shipping_settings_for_company(str(booking.get("express_company") or "")),
                 str(body.get("reason") or "订单信息需要修改"),
             )
             if not result.get("success"):
+                if inventory:
+                    if not result.get("rejected"):
+                        raise AppError("取消结果未核实，已锁定实发确认。请总部先与承运商核对。", 502)
+                    cancel_rejected(DB, shipment_id, body["expected_cancel_version"])
                 raise AppError(str(result.get("error") or "取消电子面单失败。"), 502)
             DB.mark_booking_cancelled(shipment_id, str(result.get("raw") or ""), expected_request_id=booking["booking_request_id"])
             self.send_json({"shipment": DB.get_shipment(shipment_id, user), "provider_code": result.get("code", "")})

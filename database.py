@@ -16,7 +16,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from zoneinfo import ZoneInfo
 
 from xlsx_importer import XlsxImportError, read_products
-from shipment_types import SHIPMENT_TYPES, SPECIAL_TYPES, GROUP_LABELS, type_info, category_counts, migrate as migrate_shipment_types
+from shipment_types import SHIPMENT_TYPES, SPECIAL_TYPES, GROUP_LABELS, BOARD_TYPES, INVENTORY_TYPES, type_info, category_counts, migrate as migrate_shipment_types
 
 
 DEFAULT_PRODUCT_FILE = "/Users/zgd/Downloads/万物香铺 商品资料 .xlsx"
@@ -1634,7 +1634,8 @@ class Database:
                 SELECT
                     shipments.id,
                     shipments.business_id,
-                    shipments.shipment_type,
+                    CASE WHEN shipments.inventory_source_kind='express' THEN shipments.shipment_type
+                        ELSE shipments.inventory_source_kind END shipment_type,
                     shipments.store_name_snapshot AS store_name,
                     shipments.booking_status,
                     shipments.booking_error,
@@ -1653,7 +1654,7 @@ class Database:
                         LIMIT 1
                     ) AS latest_batch_id
                 FROM shipments
-                WHERE inventory_source_kind = 'express' AND (
+                WHERE (
                     shipments.booking_status = '下单失败'
                     OR (
                         shipments.booking_status IN ('排队中', '提交中')
@@ -3292,10 +3293,6 @@ class Database:
 
     def get_shipment(self, shipment_id: int, user: Dict[str, Any]) -> Dict[str, Any]:
         shipments = self.list_shipments(user, {"id": shipment_id})
-        # HQ may inspect a specific service task for controlled cancellation;
-        # regular lists/reports remain ordinary customer shipments only.
-        if not shipments and user.get("role") == "admin":
-            shipments = self.list_shipments({**user, "inventory_service": True}, {"id": shipment_id})
         if not shipments:
             raise AppError("发货单不存在。", 404)
         return shipments[0]
@@ -3313,6 +3310,8 @@ class Database:
                 raise AppError("发货单不存在。", 404)
             if user.get("role") == "staff" and shipment["store_id"] != user.get("store_id"):
                 raise AppError("无权编辑这个发货单。", 403)
+            if shipment["inventory_source_kind"] != "express":
+                raise AppError("仓库已扫码核对，不能修改任务明细。", 409)
             if shipment["status"] != "待处理":
                 raise AppError("只有待处理订单可以编辑商品。", 409)
             if shipment["booking_status"] not in BOOKING_EDITABLE_STATUSES:
@@ -3349,6 +3348,8 @@ class Database:
             row = conn.execute("SELECT * FROM shipments WHERE id=?", (shipment_id,)).fetchone()
             if not row or (user["role"] == "staff" and row["store_id"] != user.get("store_id")):
                 raise AppError("发货单不存在或无权修改。", 404)
+            if row["inventory_source_kind"] != "express":
+                raise AppError("进销存任务不可单独修改收件信息。", 409)
             if row["status"] != "待处理":
                 raise AppError("只有待处理订单可以修改收件信息。", 409)
             if (row["booking_status"] not in BOOKING_EDITABLE_STATUSES
@@ -3370,7 +3371,7 @@ class Database:
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             shipment = conn.execute(
-                "SELECT store_id, status, booking_status FROM shipments WHERE id = ?",
+                "SELECT store_id, status, booking_status FROM shipments WHERE id = ? AND inventory_source_kind='express'",
                 (shipment_id,),
             ).fetchone()
             if not shipment:
@@ -3392,10 +3393,11 @@ class Database:
         user: Dict[str, Any],
         filters: Dict[str, Any],
     ) -> tuple[List[str], List[Any]]:
-        # Inventory service tasks are not customer/store sales. This internal
-        # flag is constructed only by the isolated Bearer bridge, never filters.
-        where = ["shipments.inventory_source_kind <> 'express'" if user.get("inventory_service")
-                 else "shipments.inventory_source_kind = 'express'"]
+        where = []
+        if user.get("inventory_service"):
+            where.append("shipments.inventory_source_kind <> 'express'")
+        elif user.get("role") != "admin":
+            where.append("shipments.inventory_source_kind = 'express'")
         params: List[Any] = []
 
         if filters.get("id"):
@@ -3408,14 +3410,22 @@ class Database:
                 params.append(filters[key])
         group = str(filters.get("shipment_group") or "")
         kind = str(filters.get("shipment_type") or "")
-        if group and group not in GROUP_LABELS:
+        if group and group not in GROUP_LABELS and group != "inventory":
             raise AppError("发货大类无效。")
-        if kind and (kind not in SHIPMENT_TYPES or (group and SHIPMENT_TYPES[kind][2] != group)):
+        if kind and (kind not in BOARD_TYPES or (group and BOARD_TYPES[kind][2] != group)):
             raise AppError("发货类型与大类不匹配。")
-        types = [kind] if kind else [key for key, value in SHIPMENT_TYPES.items() if value[2] == group]
+        types = [kind] if kind else [key for key, value in BOARD_TYPES.items() if value[2] == group]
         if types:
-            where.append("shipments.shipment_type IN (" + ",".join("?" for _ in types) + ")")
+            if types[0] in INVENTORY_TYPES:
+                column = "shipments.inventory_source_kind"
+            else:
+                where.append("shipments.inventory_source_kind = 'express'")
+                column = "shipments.shipment_type"
+            where.append(column + " IN (" + ",".join("?" for _ in types) + ")")
             params.extend(types)
+        if filters.get("handoff") == "pending":
+            where.append("""shipments.inventory_source_kind <> 'express' AND shipments.booking_status='已出单'
+                AND NOT EXISTS (SELECT 1 FROM inventory_handoffs h WHERE h.shipment_id=shipments.id)""")
 
         if user.get("role") == "staff":
             where.append("shipments.store_id = ?")
@@ -3569,7 +3579,16 @@ class Database:
             items_by_shipment.setdefault(item["shipment_id"], []).append(dict(item))
 
         for row in rows:
-            row.update(type_info(row["shipment_type"]))
+            if row["inventory_source_kind"] in INVENTORY_TYPES:
+                from inventory_integration import cancel_version, physical_time, pending_cancel
+                row.update(type_info(row["inventory_source_kind"]))
+                row["physical_shipped_at"] = physical_time(conn, row["id"])
+                row["label_version"] = cancel_version(row)
+                row["cancel_pending"] = pending_cancel(conn, row["id"])
+                owner = conn.execute("SELECT json_extract(owner_json,'$.name') FROM inventory_dispatches WHERE shipment_id=?", (row["id"],)).fetchone()
+                row["inventory_owner"] = owner[0] if owner else ""
+            else:
+                row.update(type_info(row["shipment_type"]))
             row["return_unsigned_warning"] = bool(row["related_return_id"] and row["related_return_status"] != "已签收")
             row["items"] = items_by_shipment.get(row["id"], [])
             row["item_summary"] = "；".join(
@@ -3893,7 +3912,9 @@ class Database:
         where, params = self._shipment_filter_sql(user, filters)
         return conn.execute("""SELECT shipments.id,shipments.business_id,shipments.store_name_snapshot,
             shipments.store_order_no,shipments.recipient_name,shipments.address,shipments.express_company,
-            shipments.shipment_type,shipments.status,shipments.tracking_no,shipments.booking_status,shipments.booking_request_id,
+            CASE WHEN shipments.inventory_source_kind='express' THEN shipments.shipment_type
+                ELSE shipments.inventory_source_kind END shipment_type,
+            shipments.inventory_source_kind,shipments.status,shipments.tracking_no,shipments.booking_status,shipments.booking_request_id,
             shipments.tracking_revision,shipments.content_revision,shipments.updated_at,
             (shipments.related_return_id IS NOT NULL AND COALESCE(r.status,'')<>'已签收') return_unsigned_warning
             FROM shipments LEFT JOIN return_orders r ON r.id=shipments.related_return_id AND r.store_id=shipments.store_id""" +
@@ -3901,6 +3922,8 @@ class Database:
 
     def _booking_configuration_block(self, conn, shipment, settings, company, profile):
         """Exclude unsafe historical retries before the user selects a batch."""
+        if shipment.get("inventory_source_kind") in INVENTORY_TYPES and profile and profile["id"] not in ("kunming", "kunming_sf"):
+            return "门店补货和渠道发货仅可使用昆明中通或昆明顺丰"
         if not shipment.get("booking_request_id"):
             return ""
         from fulfillment_profiles import snapshot, encoded
@@ -3959,7 +3982,8 @@ class Database:
                 company=profile["express_company"] if profile else (shipment["express_company"] if shipment["express_company"] in EXPRESS_COMPANIES else default_company)
                 reason = self._booking_configuration_block(conn, shipment, settings, company, profile) if self.shipment_booking_eligible(shipment) else ("已有快递单号" if shipment["tracking_no"] else "状态不可下单")
                 if not reason:
-                    company_counts[company]+=1; counts[shipment["shipment_type"]]+=1
+                    company_counts[company]+=1
+                    counts[shipment["shipment_type"]] = counts.get(shipment["shipment_type"], 0) + 1
                     if offset<=eligible_count<offset+page_size:
                         eligible.append({**shipment,**type_info(shipment["shipment_type"]),"express_company":company})
                     eligible_count+=1
@@ -4082,10 +4106,12 @@ class Database:
             filter_where, filter_params = self._shipment_filter_sql(user, filters or {})
             valid: List[tuple[sqlite3.Row, str]] = []
             for shipment_id, company in normalized:
-                row = conn.execute("SELECT id,status,tracking_no,booking_status,booking_request_id,booking_salt,order_date,store_id,express_company FROM shipments WHERE id = ?" + (" AND "+" AND ".join(filter_where) if filter_where else ""), [shipment_id,*filter_params]).fetchone()
+                row = conn.execute("SELECT id,status,tracking_no,booking_status,booking_request_id,booking_salt,order_date,store_id,express_company,inventory_source_kind FROM shipments WHERE id = ?" + (" AND "+" AND ".join(filter_where) if filter_where else ""), [shipment_id,*filter_params]).fetchone()
                 if filter_where and not row:
                     raise AppError("所选订单不在当前筛选范围，请重新预览。", 409)
                 if row and self.shipment_booking_eligible(dict(row)):
+                    if row["inventory_source_kind"] != "express" and (not profile or profile["id"] not in ("kunming", "kunming_sf")):
+                        raise AppError("门店补货和渠道发货仅可使用昆明中通或昆明顺丰。", 409)
                     company=company or express_company or row["express_company"] or default_company
                     if company not in EXPRESS_COMPANIES:
                         company=default_company
@@ -4412,7 +4438,8 @@ class Database:
                        shipping_batch_items.created_at, shipping_batch_items.updated_at,
                        shipments.business_id, shipments.store_order_no,
                        shipments.store_name_snapshot, shipments.recipient_name, shipments.tracking_no,
-                       shipments.booking_status, shipments.shipment_type
+                       shipments.booking_status, CASE WHEN shipments.inventory_source_kind='express'
+                       THEN shipments.shipment_type ELSE shipments.inventory_source_kind END shipment_type
                 FROM shipping_batch_items
                 JOIN shipments ON shipments.id = shipping_batch_items.shipment_id
                 WHERE shipping_batch_items.batch_id = ?{status_clause}
@@ -4577,6 +4604,8 @@ class Database:
     def booking_for_cancel(self, shipment_id: int) -> Dict[str, Any]:
         with self.connect() as conn:
             conn.execute("BEGIN")
+            if conn.execute("SELECT 1 FROM inventory_handoffs WHERE shipment_id=?", (shipment_id,)).fetchone():
+                raise AppError("已确认实物发出，不能取消面单。", 409)
             row = conn.execute("SELECT * FROM shipments WHERE id = ?", (shipment_id,)).fetchone()
             batch_item = conn.execute(
                 """
@@ -4694,6 +4723,9 @@ class Database:
                 raise AppError("发货单不存在。", 404)
             if expected_request_id is not None and current[0] != expected_request_id:
                 raise AppError("取消响应对应的面单已变化，未清除当前面单，请总部核对。", 409)
+            if conn.execute("SELECT 1 FROM inventory_handoffs WHERE shipment_id=?", (shipment_id,)).fetchone():
+                raise AppError("已确认实物发出，不能取消面单。", 409)
+            conn.execute("DELETE FROM inventory_cancel_pending WHERE shipment_id=?", (shipment_id,))
             conn.execute(
                 """
                 UPDATE shipments
@@ -4844,6 +4876,8 @@ class Database:
             existing = conn.execute("SELECT * FROM shipments WHERE id = ?", (shipment_id,)).fetchone()
             if not existing:
                 raise AppError("发货单不存在。", 404)
+            if existing["inventory_source_kind"] != "express":
+                raise AppError("进销存任务必须通过昆明方案批量打单，不可手工修改。", 409)
             if existing["booking_status"] not in BOOKING_EDITABLE_STATUSES:
                 raise AppError("快递已下单。如需修改，请先取消快递下单。", 409)
 
@@ -4951,7 +4985,7 @@ class Database:
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             shipment = conn.execute(
-                "SELECT store_id, status, booking_status FROM shipments WHERE id = ?",
+                "SELECT store_id, status, booking_status FROM shipments WHERE id = ? AND inventory_source_kind='express'",
                 (shipment_id,),
             ).fetchone()
             if not shipment:

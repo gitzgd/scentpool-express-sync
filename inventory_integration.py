@@ -59,6 +59,12 @@ def _migrate(conn):
         """CREATE TABLE IF NOT EXISTS inventory_dispatches(
             reference TEXT PRIMARY KEY, shipment_id INTEGER UNIQUE REFERENCES shipments(id) ON DELETE SET NULL,
             payload_hash TEXT NOT NULL, purpose TEXT NOT NULL, owner_json TEXT NOT NULL)""",
+        """CREATE TABLE IF NOT EXISTS inventory_handoffs(
+            shipment_id INTEGER PRIMARY KEY REFERENCES shipments(id), label_version TEXT NOT NULL,
+            request_id TEXT NOT NULL, tracking_no TEXT NOT NULL, confirmed_by INTEGER NOT NULL,
+            confirmed_at TEXT NOT NULL)""",
+        """CREATE TABLE IF NOT EXISTS inventory_cancel_pending(
+            shipment_id INTEGER PRIMARY KEY REFERENCES shipments(id), label_version TEXT NOT NULL)""",
         """CREATE TABLE IF NOT EXISTS inventory_bookings(
             request_key TEXT PRIMARY KEY, shipment_id INTEGER NOT NULL, profile_id TEXT NOT NULL,
             profile_revision INTEGER NOT NULL, batch_id INTEGER NOT NULL REFERENCES shipping_batches(id))""",
@@ -78,6 +84,8 @@ def _migrate(conn):
         BEGIN INSERT INTO inventory_latest VALUES(NEW.shipment_id,NEW.cursor)
         ON CONFLICT(shipment_id) DO UPDATE SET cursor=excluded.cursor; END""")
     for action in ("UPDATE", "DELETE"):
+        conn.execute(f"""CREATE TRIGGER IF NOT EXISTS inventory_handoffs_no_{action.lower()}
+            BEFORE {action} ON inventory_handoffs BEGIN SELECT RAISE(ABORT,'inventory_handoffs_append_only'); END""")
         conn.execute(f"""CREATE TRIGGER IF NOT EXISTS inventory_events_no_{action.lower()}
             BEFORE {action} ON inventory_events BEGIN SELECT RAISE(ABORT,'inventory_events_append_only'); END""")
     conn.execute("""CREATE TRIGGER IF NOT EXISTS inventory_source_immutable
@@ -90,6 +98,8 @@ def _migrate(conn):
                 VALUES(OLD.id,'{kind}',OLD.inventory_source_ref,OLD.inventory_source_kind,lower(hex(randomblob(16))));"""
         return f"""INSERT INTO inventory_events(shipment_id,kind,source_ref,source_kind,checkpoint)
             SELECT id,'{kind}',inventory_source_ref,inventory_source_kind,lower(hex(randomblob(16))) FROM shipments WHERE id={expression};"""
+    conn.execute(f"""CREATE TRIGGER IF NOT EXISTS inventory_handoff_notify
+        AFTER INSERT ON inventory_handoffs BEGIN {notification("NEW.shipment_id")} END""")
     for action, source in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")):
         conn.execute(f"DROP TRIGGER IF EXISTS inventory_shipment_{action.lower()}")
         conn.execute(f"""CREATE TRIGGER IF NOT EXISTS inventory_shipment_{action.lower()}
@@ -149,8 +159,14 @@ def authorize(headers):
         raise AppError("库存集成认证失败。", 401)
 
 
-def read_only():
-    return os.environ.get("SCENTPOOL_INVENTORY_READ_ONLY", "1") != "0"
+def integration_mode():
+    return {"0": "read_write", "dispatch_only": "dispatch_only"}.get(
+        os.environ.get("SCENTPOOL_INVENTORY_READ_ONLY"), "read_only")
+
+
+def physical_time(conn, sid):
+    record = conn.execute("SELECT confirmed_at FROM inventory_handoffs WHERE shipment_id=?", (sid,)).fetchone()
+    return record[0] if record else ""
 
 
 def source_evidence(conn, row):
@@ -172,6 +188,7 @@ def source_evidence(conn, row):
 
 def shipment_state(conn, row):
     result = {key: row[key] for key in PUBLIC_FIELDS}
+    result["physical_shipped_at"] = physical_time(conn, row["id"]) if row["inventory_source_kind"] != "express" else ""
     result.update(source_ref=row["inventory_source_ref"], source_kind=row["inventory_source_kind"],
         historical_reference=bool(conn.execute("SELECT 1 FROM inventory_historical WHERE shipment_id=?", (row["id"],)).fetchone()),
         store_name=row["store_name_snapshot"])
@@ -238,7 +255,7 @@ def catalog(db):
         deadline = time.monotonic() + 10
         conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 2000)
         settings = db.get_shipping_settings(connection=conn)
-        result = dict(schema_version=1, integration_mode="read_only" if read_only() else "read_write")
+        result = dict(schema_version=1, integration_mode=integration_mode())
         size = conn.execute("SELECT COALESCE(SUM(length(barcode)+length(name)+length(category)+length(spec)),0) FROM products").fetchone()[0]
         if size > 1000000:
             raise AppError("主档超过安全快照容量，请协调分页升级。",413)
@@ -326,7 +343,7 @@ def create_dispatch(db, body):
 
 
 def owned(conn, sid):
-    projection = ",".join("s."+key for key in STATE_COLUMNS + ("label_url",))
+    projection = ",".join("s."+key for key in STATE_COLUMNS + ("label_url","booking_task_id"))
     row = conn.execute(f"""SELECT {projection} FROM shipments s JOIN inventory_dispatches d ON d.shipment_id=s.id
         WHERE s.id=? AND s.inventory_source_kind IN ('inventory_store_restock','inventory_channel')""",(sid,)).fetchone()
     if not row:
@@ -341,6 +358,7 @@ def get_dispatch(db, sid):
         available=bool(row["booking_status"]=='已出单' and row["tracking_no"] and row["label_url"])
         failed=row["booking_status"]=='下单失败'
         return dict(id=sid,reference=row["inventory_source_ref"],status=row["status"],booking_status=row["booking_status"],
+            physical_shipped_at=physical_time(conn, sid),
             tracking_no=row["tracking_no"],tracking_status=row["tracking_status"],express_company=row["express_company"],profile_id=profile,channel=channel,
             label_available=available,label_path=f"{PREFIX}/dispatches/{sid}/label" if available else "",
             failure_category="booking_failed" if failed else "",message="面单未成功；人工确认重试时沿用原请求标识和配置，禁止换新标识重复取号。" if failed else "")
@@ -357,13 +375,59 @@ def admin_task(db, sid, user):
               "recipient_name", "phone", "address", "tracking_no", "express_company", "tracking_status")
     result = {key: row[key] for key in fields}
     result["items"] = [{"name": i["product_name"], "quantity": i["quantity"]} for i in row["items"]]
-    result["can_cancel"] = bool(row["booking_status"] == "已出单" and row["booking_task_id"] and row["tracking_no"] and row["status"] != "已签收")
+    result["physical_shipped_at"] = row["physical_shipped_at"]
+    result["can_cancel"] = bool(not row["physical_shipped_at"] and not row["cancel_pending"] and row["booking_status"] == "已出单" and row["booking_task_id"] and row["tracking_no"] and row["status"] != "已签收")
     result["cancel_version"] = cancel_version(row)
     return result
 
 
 def cancel_version(row):
     return hashlib.sha256(json.dumps([row[key] for key in ("id", "booking_request_id", "booking_task_id", "tracking_no")]).encode()).hexdigest()
+
+
+def pending_cancel(conn, sid):
+    return bool(conn.execute("SELECT 1 FROM inventory_cancel_pending WHERE shipment_id=?", (sid,)).fetchone())
+
+
+def check_label(conn, sid, version):
+    row = owned(conn, sid)
+    if not isinstance(version, str) or version != cancel_version(row) or not row["tracking_no"]:
+        raise AppError("面单已变化，请刷新并重新核对实物与快递单号。", 409)
+    if pending_cancel(conn, sid):
+        raise AppError("面单正在取消或结果未核实，请总部核对，勿重复操作。", 409)
+    return row
+
+
+def begin_cancel(db, sid, version):
+    # Fence before contacting the carrier, including across process restarts.
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = check_label(conn, sid, version)
+        if physical_time(conn, sid) or row["status"] == "已签收":
+            raise AppError("已确认实物发出或已签收，不能回收面单。", 409)
+        conn.execute("INSERT INTO inventory_cancel_pending VALUES(?,?)", (sid, version))
+
+
+def cancel_rejected(db, sid, version):
+    with db.connect() as conn:
+        conn.execute("DELETE FROM inventory_cancel_pending WHERE shipment_id=? AND label_version=?", (sid, version))
+
+
+def confirm_physical(db, sid, user, version):
+    if user.get("role") != "admin" or user.get("inventory_service"):
+        raise AppError("仅总部操作员可确认实物发出。", 403)
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = check_label(conn, sid, version)
+        stamp = physical_time(conn, sid)
+        if not stamp:
+            if row["status"] not in ("已发货", "已签收") or source_evidence(conn, row)[1] != "kunming":
+                raise AppError("请先核实当前昆明面单已成功取号。", 409)
+            stamp = now_text()
+            conn.execute("""INSERT INTO inventory_handoffs
+                (shipment_id,label_version,request_id,tracking_no,confirmed_by,confirmed_at)
+                VALUES(?,?,?,?,?,?)""", (sid,version,row["booking_request_id"],row["tracking_no"],user["id"],stamp))
+        return {"id": sid, "physical_shipped_at": stamp}
 
 
 def book_dispatch(db, sid, body):
@@ -400,8 +464,12 @@ def put_product(db, barcode, body):
 
 def handle(handler, db):
     authorize(handler.headers)
-    if handler.command != "GET" and read_only():
+    mode = integration_mode()
+    create_only = mode == "dispatch_only" and handler.command == "POST" and handler.path == PREFIX+"/dispatches"
+    if handler.command != "GET" and mode != "read_write" and not create_only:
         handler.close_connection = True
+        if mode == "dispatch_only":
+            raise AppError("仅允许创建待打单任务；商品回写和接口取号未开放。", 403)
         raise AppError("联动处于只读核对阶段，暂不接收商品修改或创建面单任务。", 503)
     if not SLOTS.acquire(blocking=False):
         raise AppError("库存集成正在处理其他请求，请稍后沿用原标识重试。",503)

@@ -1,7 +1,12 @@
-# 进销存联调接口（待审查草稿 PR，未发布）
+# 进销存联动与总部实发确认
 
-2026-10-14：独立分支 `codex/inventory-integration`，基线 `621e071`。
-未合并、未部署、未配置生产凭据、未访问生产数据库或真实供应商。
+## 仓库任务流程（2026-12-13）
+
+1. 库存端扫码核对后，以稳定 UUID、原收银码和基础件数 POST `/api/inventory/v1/dispatches`。必须先合并同码；缺码、停用、重复或无效数量整单拒绝。重放相同请求返回原任务，内容变化 409。不会自动取号。
+2. 总部「发货后台 → 进销存」可查看门店补货、渠道发货；选「全部」可与普通订单一起预览、选择昆明中通或顺丰、批量取号及打印。版纳预览排除库存任务，指定该任务提交版纳则拒绝。不开放门店访问及修改、删除任务。
+3. 交给快递员后，总部点「待确认实物发出」，核对单号，逐单「确认实物发出」。总部会话 POST `/api/admin/inventory-tasks/{id}/confirm-shipped` 传当前 label_version；旧版本、来源不明或取消未决均拒绝。同版本重复操作返回同一时间。
+4. 实发时间只来自不可修改的 inventory_handoffs，按任务唯一，记操作员、原请求号、单号和北京时间。与状态流通知同事务提交。events[].shipment 和 GET dispatch 均提供 physical_shipped_at（未确认空串，否则含 +08:00）；取号、打印、签收均不触发。普通昆明单仍走原状态流，库存端须按 source_kind 分流，不要双计。
+5. 实发后禁回收。回收前先持久锁定当前面单；明确拒绝可解除，成功与清空面单同事务解除，超时或不确定保留锁及旧面单，须核对供应商结果并另行批准处理，禁止盲重试。确认前成功回收可在原任务重新取号。
 
 ## 已实现主体
 
@@ -10,13 +15,11 @@
 - 持久单调游标与事务通知，按订单合并最新已提交状态。不是逐笔库存流水；
   消费方须在本地事务中按订单对比有效状态再推进游标。删除使用 tombstone。
 - 历史参考标记不用于补扣；普通订单业务编号用 `EXP-{id}`，不输出员工自由填写编号。
-- 补货/渠道任务使用停用的系统归属，不混入普通发货列表及商品报表；
+- 补货/渠道任务使用停用的系统归属，进入总部列表，不混入门店列表及普通商品报表；
   日报总量保留，新增库存业务分类。主档修改不改旧明细快照。
 - 首次创建及取号使用事务幂等保护、方案版本与原授权快照。
 
-共享契约为 `/Users/zgd/scentpool-inventory/docs/express-contract.json`，已通过消费者合成联调，
-状态为 `verified_for_draft_pr_not_deployed`；不代表获得生产发布授权。
-仓库镜像为 [inventory-contract.json](inventory-contract.json)，二者须保持相同。
+快递端契约见 [inventory-contract.json](inventory-contract.json)。生产联动使用 dispatch_only，不得调用以下历史全读写示例中的商品 PUT 或 /book。
 
 ## 可复现本地联调
 
@@ -56,7 +59,7 @@ python3 inventory_integration_http_check.py /绝对路径/manifest.json
 普通订单隔离、合成 PDF、任意 URL 参数拒绝；分页游标/历史参考/字段脱敏；商品 PUT 幂等。
 
 规定 Python 编译、`node --check static/app.js`、完整 `smoke_test.py` 通过。
-`inventory_integration_test.py` 的14组自动专项已纳入完整烟测，覆盖：
+`inventory_integration_test.py` 的15组自动专项已纳入完整烟测，覆盖：
 
 - 独立认证、普通接口权限、目录字段、大小/并发限制、PDF与取消竞态。
 - 并发创建同键重放、内容冲突、跨任务取号键拒绝、原来源不可变与系统账号禁用。
@@ -91,7 +94,7 @@ python3 inventory_integration_http_check.py /绝对路径/manifest.json
   API层允许总部按单笔ID核对并调用已有取消流程；门店/团队无权查看或修改。
   总部操作入口见下节，不扩展库存令牌权限。
 
-### 总部单任务操作入口（2026-10-14 本地验证，未发布）
+### 总部单任务操作入口
 
 追加授权后新增 `/?inventory_task=<remote_id>`，由新中台生成指定任务深链接，不要求员工猜ID。
 匿名只显示登录壳；使用原快递系统总部会话，门店403。单任务读取接口为
@@ -101,7 +104,7 @@ python3 inventory_integration_http_check.py /绝对路径/manifest.json
 人工确认后复用 `POST /api/shipments/{id}/label/cancel`，库存任务必须附读取时的
 `expected_cancel_version`。旧页面版本不匹配409且不调用供应商；普通订单流程不变。
 供应商拒绝/超时保留原面单，页面明确提示并禁重试，需主动刷新；会话过期隐藏收件信息。
-成功后只提示回新中台刷新，确认 `booking_status=已取消` 且无单号后才允许新key换单，
+成功后回快递发货后台刷新，确认 `booking_status=已取消` 且无单号后才允许新请求换单，
 仍沿用同一远端任务ID/source_ref，不自动取消、重发或记库存。
 
 `inventory_task_ui_test.js <manifest绝对路径>` 使用 Playwright 和已安装Chrome的独立会话，

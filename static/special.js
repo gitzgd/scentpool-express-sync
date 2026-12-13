@@ -4,20 +4,25 @@ const SHIPMENT_TYPES = {
   resend: ["售后补发", "补发", "aftersales"], exchange: ["换货寄出", "换货", "aftersales"],
   influencer: ["博主合作", "博主", "cooperation"], sample: ["合作样品", "样品", "cooperation"],
 };
-const SHIPMENT_GROUPS = {"": "全部", ordinary: "普通发货", aftersales: "售后发货", cooperation: "合作寄送", legacy: "历史未分类"};
+const BOARD_TYPES = {...SHIPMENT_TYPES,
+  inventory_store_restock: ["门店补货", "补货", "inventory"],
+  inventory_channel: ["渠道发货", "渠道", "inventory"],
+};
+const SHIPMENT_GROUPS = {"": "全部", ordinary: "普通发货", aftersales: "售后发货", cooperation: "合作寄送", inventory: "进销存", legacy: "历史未分类"};
 let specialDraft = null;
 let specialDraftContext = "";
 
 function shipmentTypeBadge(row) {
-  const [label, , group] = SHIPMENT_TYPES[row.shipment_type] || SHIPMENT_TYPES.legacy;
+  const [label, , group] = BOARD_TYPES[row.shipment_type] || SHIPMENT_TYPES.legacy;
   return `<span class="shipment-type type-${group}">${escapeHtml(label)}</span>`;
 }
 
 function shipmentContext(row, includeActions = true) {
+  if (row.shipment_group === "inventory") includeActions = false;
   const special = ["resend", "exchange", "influencer", "sample"].includes(row.shipment_type);
   const internal = [row.cooperation_subject, row.internal_note].filter(Boolean).join(" · ");
   return `<div class="shipment-context">
-    <div class="shipment-context-head">${shipmentTypeBadge(row)}<span class="mini">${escapeHtml(row.store_name_snapshot || "")} · ${escapeHtml(row.status || "")}</span></div>
+    <div class="shipment-context-head">${shipmentTypeBadge(row)}<span class="mini">${escapeHtml(row.inventory_owner || row.store_name_snapshot || "")} · ${escapeHtml(row.status || "")}</span></div>
     ${internal ? `<details class="purpose-details"><summary>${escapeHtml(internal.slice(0, 45))}${internal.length > 45 ? "… 展开" : ""}</summary><p>${escapeHtml(internal)}</p><span class="mini muted">内部说明，不打印在面单上</span></details>` : ""}
     ${row.original_shipment_id ? `<button class="text-link" data-shipment-reference="${row.original_shipment_id}" type="button">原单：${escapeHtml(row.original_business_id || row.original_shipment_id)}</button>` : ""}
     ${row.related_return_id ? `<button class="text-link" data-return-reference="${row.related_return_id}" type="button">关联退货 #${row.related_return_id}</button>` : ""}
@@ -30,11 +35,12 @@ function shipmentContext(row, includeActions = true) {
 
 function classificationFilters(scope) {
   const filters = scope === "admin" ? state.adminFilters : state.storeFilters;
-  const allowedGroup = key => state.user.role === "admin" || (state.user.store_kind === "team" ? ["", "cooperation"].includes(key) : key !== "cooperation");
+  const allowedGroup = key => state.user.role === "admin" || (state.user.store_kind === "team" ? ["", "cooperation"].includes(key) : !["cooperation", "inventory"].includes(key));
   const groups = Object.entries(SHIPMENT_GROUPS).filter(([key]) => allowedGroup(key));
   return `<div class="classification-bar" aria-label="发货分类">
     <div class="classification-tabs">${groups.map(([key, text]) => `<button class="btn secondary small ${key === (filters.shipment_group || "") ? "active" : ""}" type="button" data-shipment-group="${key}" data-scope="${scope}" aria-pressed="${key === (filters.shipment_group || "")}">${text}</button>`).join("")}</div>
-    <label>具体类型 <select class="select" data-shipment-subtype data-scope="${scope}"><option value="">全部类型</option>${Object.entries(SHIPMENT_TYPES).filter(([, value]) => (!filters.shipment_group || value[2] === filters.shipment_group) && allowedGroup(value[2])).map(([key, value]) => `<option value="${key}" ${key === filters.shipment_type ? "selected" : ""}>${value[0]}</option>`).join("")}</select></label>
+    <label>具体类型 <select class="select" data-shipment-subtype data-scope="${scope}"><option value="">全部类型</option>${Object.entries(BOARD_TYPES).filter(([, value]) => (!filters.shipment_group || value[2] === filters.shipment_group) && allowedGroup(value[2])).map(([key, value]) => `<option value="${key}" ${key === filters.shipment_type ? "selected" : ""}>${value[0]}</option>`).join("")}</select></label>
+    ${scope === "admin" ? `<button type="button" class="btn secondary small" data-handoff-filter aria-pressed="${filters.handoff === "pending"}">${filters.handoff === "pending" ? "退出待实发筛选" : "待确认实物发出"}</button>` : ""}
     ${filters.id || filters.original_shipment_id || filters.related_return_id ? `<span class="notice">正在查看关联记录，点击“清空”恢复完整列表</span>` : ""}
   </div>`;
 }
@@ -46,10 +52,14 @@ function clearShipmentSelections() {
 }
 
 function bindSpecialControls(root = document) {
+  root.querySelector("[data-handoff-filter]")?.addEventListener("click", () => {
+    state.adminFilters = state.adminFilters.handoff ? {status:"待处理"} : {status:"", shipment_group:"inventory", handoff:"pending"};
+    clearShipmentSelections(); state.adminShipmentPage = 1; render();
+  });
   root.querySelectorAll("[data-shipment-group], [data-shipment-subtype]").forEach(node => node.addEventListener(node.hasAttribute("data-shipment-group") ? "click" : "change", () => {
     const scope = node.dataset.scope;
     const filters = scope === "admin" ? state.adminFilters : state.storeFilters;
-    if (node.hasAttribute("data-shipment-group")) { filters.shipment_group = node.dataset.shipmentGroup; filters.shipment_type = ""; }
+    if (node.hasAttribute("data-shipment-group")) { delete filters.handoff; filters.shipment_group = node.dataset.shipmentGroup; filters.shipment_type = ""; }
     else filters.shipment_type = node.value;
     delete filters.id; delete filters.original_shipment_id; delete filters.related_return_id;
     clearShipmentSelections(); state.adminShipmentPage = 1; state.storeShipmentPage = 1; render();
