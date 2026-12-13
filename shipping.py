@@ -412,7 +412,8 @@ class Kuaidi100LabelClient:
                     "请先在菜鸟后台或联系圆通网点回收；系统未清空旧面单，也不会允许重复下单"
                 )
             code_label = f"（{code}）" if code else ""
-            return {"success": False, "error": f"快递100取消失败{code_label}：{message}", "raw": response["raw"]}
+            return {"success": False, "rejected": bool(code and code != "200" and payload.get("success") is False),
+                    "error": f"快递100取消失败{code_label}：{message}", "raw": response["raw"]}
         return {"success": True, "raw": response["raw"], "error": "", "code": code}
 
     def reprint(self, task_id: str, siid: str = "") -> Dict[str, Any]:

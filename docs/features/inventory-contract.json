@@ -30,7 +30,8 @@
     "minimum_length": 64,
     "disabled_without_token": true,
     "audit_token_or_browser_session_accepted": false,
-    "read_only_default": "SCENTPOOL_INVENTORY_READ_ONLY defaults to 1; non-GET integration requests are rejected. Set to 0 only after catalog and shipping workflow verification."
+    "read_only_default": "SCENTPOOL_INVENTORY_READ_ONLY defaults to 1. dispatch_only permits only POST /dispatches beyond GET. Product PUT and POST /book return 403 in this mode. 0 is legacy full access.",
+    "physical_handoff": "Only explicit HQ confirmation of a current Kunming inventory label sets physical_shipped_at (ISO 8601 +08:00). Empty otherwise. Deduplicate by dispatch identity, never infer from booking or printing."
   },
   "limits": {
     "json_bytes": 65536,
@@ -88,7 +89,7 @@
           "ready": true
         }
       ],
-      "integration_mode": "read_only"
+      "integration_mode": "dispatch_only"
     },
     "notes": "No private settings. Only kunming/kunming_sf are bookable by inventory."
   },
@@ -108,6 +109,7 @@
             "business_id": "EXP-1",
             "source_ref": "",
             "source_kind": "express",
+            "physical_shipped_at": "",
             "historical_reference": true,
             "store_id": 1,
             "store_name": "synthetic store",
@@ -204,6 +206,7 @@
       "profile_id": "kunming",
       "channel": "kunming",
       "label_available": true,
+      "physical_shipped_at": "",
       "label_path": "/api/inventory/v1/dispatches/1/label",
       "failure_category": "",
       "message": "",

@@ -32,7 +32,9 @@ server.py
 
 ## 模块职责
 
-### `inventory_integration.py`（独立分支，未部署）
+### `inventory_integration.py`
+
+- dispatch_only 模式只开放待打单创建及既有查询。总部昆明混合打单沿用原队列；实发确认单独存储并触发同事务通知，取消与实发通过 SQLite 写事务和持久化取消标记互斥。
 
 - `static/inventory-task.*` 提供仅总部会话的单任务深链接核对及手动取消，库存令牌不继承总部权限；取消版本指纹防旧页面误取消新面单，无自动重发或库存写入。
 

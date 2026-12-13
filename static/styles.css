@@ -1,3 +1,5 @@
+.type-inventory { background: #d9f4ed; color: #07574b; }
+.classification-bar [data-handoff-filter][aria-pressed="true"] { color: #07574b; border-color: #19856c; }
 .shipment-type { display: inline-flex; align-items: center; padding: 4px 9px; border-radius: 8px; background: #edf0f4; color: #505762; font-size: 12px; font-weight: 650; white-space: normal; }
 .type-ordinary { background: #edf3ff; color: #285aa0; }
 .type-aftersales { background: #fff2df; color: #865410; }

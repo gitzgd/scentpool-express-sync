@@ -94,6 +94,8 @@ def main():
             db.upsert_product({"barcode": f"UI-DEMO-{n}", "name": "合成多商品及长名称界面验证" * 4 + str(n), "category": "合成商品", "price": "1.00"})
         for index in range(3):
             payload = sample_payload(str(uuid.uuid4()))
+            if index == 1:
+                payload.update(purpose="channel",owner={"kind":"channel","external_id":"synthetic","name":"合成渠道"})
             payload["recipient"]["address"] = "仅限本地合成地址、禁止真实寄送。" * 20
             payload["items"] = [{"barcode": f"UI-DEMO-{n}", "quantity": n+1} for n in range(12)]
             row = integration.create_dispatch(db, payload)
@@ -103,10 +105,15 @@ def main():
             if index == 2:
                 db.mark_booking_cancelled(row["id"])
             inventory_examples.append(row["id"])
+        order(db, users, "DEMO-MIX")
+        extra = sample_payload(str(uuid.uuid4()))
+        extra.update(purpose="channel",owner={"kind":"channel","external_id":"synthetic","name":"合成渠道"})
+        integration.create_dispatch(db, extra)
         class SyntheticCancelClient:
+            key = secret = endpoint = ""
             def cancel_label(self, booking, _settings, _reason):
                 if booking["id"] == inventory_examples[1]:
-                    return {"success": False, "error": "合成平台拒绝取消，原面单仍保留。"}
+                    return {"success": False, "rejected": True, "error": "合成平台拒绝取消，原面单仍保留。"}
                 return {"success": True, "code": "200"}
         server.Kuaidi100LabelClient.from_env = staticmethod(lambda: SyntheticCancelClient())
         class Handler(server.Handler):
@@ -117,6 +124,9 @@ def main():
                 allowed = current.startswith(("/api/inventory/v1/", "/api/admin/inventory-tasks/")) or current in {"/api/login", "/api/me", "/api/logout"}
                 cancel_id = current.split("/")[3] if current.startswith("/api/shipments/") and current.endswith("/label/cancel") else ""
                 allowed = allowed or (cancel_id.isdigit() and int(cancel_id) in inventory_examples)
+                allowed = allowed or (self.command == "GET" and current in {"/api/shipments", "/api/shipments/summary",
+                    "/api/admin/shipping-settings", "/api/admin/task-alerts", "/api/stores", "/api/products"})
+                allowed = allowed or current == "/api/admin/shipping-batches/preview"
                 if not allowed:
                     self.error_json("Local fixture exposes only inventory and synthetic headquarters task routes", 404)
                     return
@@ -143,7 +153,7 @@ def main():
                 except Exception:
                     print("Synthetic worker failed; inspect fixture before continuing", flush=True)
                     stop.set()
-        httpd = server.FixedThreadPoolHTTPServer(("127.0.0.1", args.port), Handler, 4)
+        httpd = server.FixedThreadPoolHTTPServer(("127.0.0.1", args.port), Handler, 8)
         thread = threading.Thread(target=worker, daemon=True)
         thread.start()
         print(json.dumps({"base_url": base, "manifest": str(manifest), "synthetic_only": True}), flush=True)

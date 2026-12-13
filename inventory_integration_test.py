@@ -44,6 +44,7 @@ class IntegrationTests(unittest.TestCase):
     def succeed(self, job):
         return self.db.complete_shipping_job(job["batch_item_id"], {"success": True,
             "tracking_no": "SYNTHETIC-"+str(job["batch_item_id"]), "task_id": "TASK-"+str(job["batch_item_id"]),
+            "print_status": "待打印", "print_type": "PDF",
             "label_url": "https://api.kuaidi100.com/synthetic.pdf"}, expected_attempt=job["booking_attempt"])
 
     def error(self, status, call):
@@ -77,7 +78,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual({r["id"] for r in rows}, {sid})
         changed = copy.deepcopy(payload); changed["owner"]["external_id"] = "different"
         self.error(409, lambda: api.create_dispatch(self.db, changed))
-        for user in self.users.values():
+        for user in (self.users["store"], self.users["other"], self.users["team"]):
             self.assertEqual(self.db.list_shipments(user, {"id": sid}), [])
         for user in (self.users["store"], self.users["other"], self.users["team"]):
             self.error(404, lambda: self.db.get_shipment(sid, user))
@@ -88,6 +89,59 @@ class IntegrationTests(unittest.TestCase):
             principal = conn.execute("SELECT active,role FROM users WHERE store_id=?", (service["id"],)).fetchone()
             self.assertEqual(tuple(principal), (0, "staff"))
         self.assertNotIn(service["id"], [s["id"] for s in self.db.list_stores(include_inactive=True)])
+
+    def test_hq_mixed_batch_and_physical_handoff(self):
+        admin = self.users["admin"]
+        restock, payload = self.create()
+        sid = restock["id"]
+        payload.update(reference=str(uuid.uuid4()), purpose="channel")
+        payload["owner"]["kind"] = "channel"
+        channel = api.create_dispatch(self.db, payload)
+        ordinary = order(self.db, self.users, "DEMO")
+        self.assertIsNone(self.db.claim_next_shipping_job())
+        self.assertEqual(len(self.db.list_shipments(admin, {"shipment_group":"inventory"})), 2)
+        self.assertFalse(self.db.list_shipments(admin, {"shipment_type":"legacy"}))
+        self.assertFalse(self.db.list_shipments(self.users["store"], {"shipment_group":"inventory"}))
+        self.error(404, lambda: self.db.delete_shipment(sid, admin))
+        self.error(409, lambda: self.db.update_shipment(sid, {"status":"已发货"}))
+        self.error(409, lambda: self.db.update_shipment_items(sid, admin, payload))
+        self.error(409, lambda: api.confirm_physical(self.db, sid, admin, self.db.get_shipment(sid,admin)["label_version"]))
+        selected = [{"id":x["id"]} for x in (restock,channel,ordinary)]
+        preview = self.db.preview_shipping_batch(admin, {}, profile_id="banna")
+        self.assertEqual(preview["excluded_count"], 2)
+        self.error(409, lambda: self.db.create_shipping_batch(admin, selected, {}, profile_id="banna",
+            preview_fingerprint=preview["preview_fingerprint"]))
+        preview = self.db.preview_shipping_batch(admin, {}, profile_id="kunming")
+        self.assertEqual(preview["eligible_count"], 3)
+        self.assertEqual(preview["type_counts"]["inventory_channel"], 1)
+        self.db.create_shipping_batch(admin, selected, {}, profile_id="kunming", preview_fingerprint=preview["preview_fingerprint"])
+        for _ in selected:
+            self.succeed(self.db.claim_next_shipping_job())
+        self.assertEqual(len(self.db.batch_print_shipments([x["id"] for x in selected])), 3)
+        self.db.mark_labels_printed([x["id"] for x in selected])
+        self.assertEqual(api.get_dispatch(self.db,sid)["physical_shipped_at"], "")
+        self.assertEqual(len(self.db.list_shipments(admin, {"handoff":"pending"})), 2)
+        version = self.db.get_shipment(sid, admin)["label_version"]
+        self.error(403, lambda: api.confirm_physical(self.db,sid,self.users["store"],version))
+        self.error(409, lambda: api.confirm_physical(self.db,sid,admin,"stale"))
+        api.begin_cancel(self.db,sid,version)
+        self.error(409, lambda: api.confirm_physical(self.db,sid,admin,version))
+        api.cancel_rejected(self.db,sid,version)
+        before = api.read_events(self.db,"0","100")
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            confirmations = list(pool.map(lambda _: api.confirm_physical(self.db,sid,admin,version),range(5)))
+        events = self.next_page(before)["events"]
+        self.assertEqual(len(events), 1)
+        stamp = api.get_dispatch(self.db,sid)["physical_shipped_at"]
+        self.assertTrue(stamp.endswith("+08:00"))
+        self.assertEqual({x["physical_shipped_at"] for x in confirmations}, {stamp})
+        self.assertEqual(events[0]["shipment"]["physical_shipped_at"], stamp)
+        self.assertEqual(len(self.db.list_shipments(admin, {"handoff":"pending"})), 1)
+        self.error(409, lambda: self.db.booking_for_cancel(sid))
+        self.error(409, lambda: self.db.mark_booking_cancelled(sid))
+        self.error(409, lambda: api.begin_cancel(self.db,sid,version))
+        with self.assertRaises(sqlite3.IntegrityError), self.db.connect() as conn:
+            conn.execute("DELETE FROM inventory_handoffs")
 
     def test_invalid_create_rolls_back(self):
         initial = api.read_events(self.db, "0", "100")
@@ -167,6 +221,7 @@ class IntegrationTests(unittest.TestCase):
         row, _ = self.create(); sid = row["id"]
         _, body = self.booking(sid)
         first = self.db.claim_next_shipping_job(); self.succeed(first)
+        old_version = self.db.get_shipment(sid, self.users["admin"])["label_version"]
         before = api.read_events(self.db, "0", "100")
         # Failed/unknown external cancellation never calls the local clear method.
         self.assertEqual(api.get_dispatch(self.db, sid)["booking_status"], "已出单")
@@ -180,6 +235,7 @@ class IntegrationTests(unittest.TestCase):
         second = self.db.claim_next_shipping_job()
         self.assertNotEqual(first["booking_request_id"], second["booking_request_id"])
         self.succeed(second)
+        self.error(409, lambda: api.confirm_physical(self.db, sid, self.users["admin"], old_version))
         self.error(409, lambda: self.db.mark_booking_cancelled(sid, expected_request_id=first["booking_request_id"]))
         self.assertTrue(self.fail_job(first)["ignored"])
         current = api.get_dispatch(self.db, sid)
@@ -305,6 +361,11 @@ class IntegrationTests(unittest.TestCase):
                     self.assertEqual(json.loads(content)["integration_mode"], "read_only")
                     self.assertEqual(request(prefix+"/dispatches", "POST", b"{}")[0], 503)
                     self.assertEqual(request(prefix+"/products/0001", "PUT", b"{}")[0], 503)
+                with patch.dict(os.environ, {"SCENTPOOL_INVENTORY_READ_ONLY": "dispatch_only"}):
+                    self.assertEqual(json.loads(request(prefix+"/catalog")[1])["integration_mode"],"dispatch_only")
+                    self.assertEqual(request(prefix+"/dispatches","POST",json.dumps(sample_payload()).encode())[0],200)
+                    self.assertEqual(request(prefix+"/products/0001","PUT",b"{}")[0],403)
+                    self.assertEqual(request(prefix+f"/dispatches/{sid}/book","POST",b"{}")[0],403)
                 self.assertEqual(request("/api/admin/shipping-settings")[0], 401)
                 cookie = self.db.create_session(self.users["admin"]["id"])
                 admin_cookie = {"Cookie": "scentpool_session="+cookie}
@@ -314,6 +375,8 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual(request(task_path, auth="a"*64)[0], 401)
                 staff_cookie = {"Cookie": "scentpool_session="+self.db.create_session(self.users["store"]["id"])}
                 self.assertEqual(request(task_path, auth="", extra=staff_cookie)[0], 403)
+                for auth, headers, expected in [(token, {}, 401), ("", staff_cookie, 403), ("", admin_cookie, 409)]:
+                    self.assertEqual(request(task_path + "/confirm-shipped","POST",b"{}",auth=auth,extra=headers)[0],expected)
                 self.assertEqual(request(f"/?inventory_task={sid}", auth="", extra=staff_cookie)[0], 403)
                 self.assertEqual(request(f"/?inventory_task={sid}", auth="", extra=admin_cookie)[0], 200)
                 self.assertEqual(request(f"/?inventory_task={sid}&inventory_task={sid}")[0], 400)
@@ -338,7 +401,7 @@ class IntegrationTests(unittest.TestCase):
                 with patch.object(server.Kuaidi100LabelClient, "from_env") as factory:
                     self.assertEqual(request(f"/api/shipments/{sid}/label/cancel", "POST", b"{}", auth="", extra=admin_cookie)[0], 409)
                     factory.assert_not_called()
-                    factory.return_value.cancel_label.return_value = {"success":False,"error":"合成取消拒绝"}
+                    factory.return_value.cancel_label.return_value = {"success":False,"rejected":True,"error":"合成取消拒绝"}
                     self.assertEqual(request(f"/api/shipments/{sid}/label/cancel", "POST", cancel_body, auth="", extra=admin_cookie)[0], 502)
                     self.assertEqual(api.get_dispatch(self.db, sid)["booking_status"], "已出单")
                     factory.return_value.cancel_label.side_effect = TimeoutError("synthetic timeout")

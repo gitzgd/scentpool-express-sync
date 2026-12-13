@@ -8,12 +8,17 @@ SHIPMENT_TYPES = {
     "sample": ("合作样品", "样品", "cooperation"),
 }
 SPECIAL_TYPES = {"resend", "exchange", "influencer", "sample"}
+INVENTORY_TYPES = {
+    "inventory_store_restock": ("门店补货", "补货", "inventory"),
+    "inventory_channel": ("渠道发货", "渠道", "inventory"),
+}
+BOARD_TYPES = {**SHIPMENT_TYPES, **INVENTORY_TYPES}
 GROUP_LABELS = {"ordinary": "普通发货", "aftersales": "售后发货", "cooperation": "合作寄送", "legacy": "历史未分类"}
 
 
 def type_info(value):
-    label, short, group = SHIPMENT_TYPES.get(value, SHIPMENT_TYPES["legacy"])
-    return {"shipment_type": value if value in SHIPMENT_TYPES else "legacy",
+    label, short, group = BOARD_TYPES.get(value, BOARD_TYPES["legacy"])
+    return {"shipment_type": value if value in BOARD_TYPES else "legacy",
             "shipment_type_label": label, "shipment_type_short": short,
             "shipment_group": group}
 

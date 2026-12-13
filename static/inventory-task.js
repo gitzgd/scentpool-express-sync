@@ -51,8 +51,9 @@
     }
     const items = $("taskItems"); items.replaceChildren();
     row.items.forEach(item => { const li = document.createElement("li"); li.textContent = `${item.name} × ${item.quantity}`; items.append(li); });
-    $("cancelHint").textContent = row.can_cancel ? "请核对收件信息和单号后操作。" :
-      row.booking_status === "已取消" ? "旧面单已取消，请回新中台刷新并确认后换单。" : "此任务当前不能取消：可能尚未出单、已取消或已签收。";
+    $("cancelHint").textContent = row.physical_shipped_at ? "实物已发出：" + row.physical_shipped_at + "，不能再回收面单。" :
+      row.can_cancel ? "请核对收件信息和单号后操作。" :
+      row.booking_status === "已取消" ? "旧面单已取消，请回发货后台选择昆明方案重新打单。" : "此任务当前不能取消，请在发货后台核对状态。";
   }
   async function refresh() {
     const data = await request(`/api/admin/inventory-tasks/${id}`);
