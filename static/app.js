@@ -2251,7 +2251,7 @@ async function renderReturnBoard(admin = false) {
         </div>
         <div class="field">
           <label>搜索</label>
-          <input class="input" id="returnFilterQ" value="${escapeHtml(filters.q)}" placeholder="快递单号 / 电话 / 备注" />
+          <input class="input" id="returnFilterQ" value="${escapeHtml(filters.q)}" placeholder="快递单号 / 电话 / 备注 / 商品:名称" />
         </div>
         <button class="btn primary" id="applyReturnFilters" type="button">筛选</button>
         <button class="btn secondary" id="resetReturnFilters" type="button">清空</button>
@@ -2883,7 +2883,7 @@ async function renderAdmin({ refreshData = true } = {}) {
         </div>
         <div class="field">
           <label>搜索</label>
-          <input class="input" id="filterQ" value="${escapeHtml(state.adminFilters.q)}" placeholder="业务ID / 订单号 / 姓名 / 电话 / 单号" />
+          <input class="input" id="filterQ" value="${escapeHtml(state.adminFilters.q)}" placeholder="业务ID / 订单号 / 姓名 / 电话 / 单号 / 商品:名称" />
         </div>
         <button class="btn primary" id="applyFilters" type="button">筛选</button>
         <button class="btn secondary" id="resetFilters" type="button">清空</button>
