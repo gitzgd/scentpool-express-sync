@@ -40,18 +40,25 @@
     task = row;
     $("taskPanel").hidden = false;
     $("loginPanel").hidden = true;
-    $("taskTitle").textContent = `任务 #${row.id}`;
+    $("taskTitle").textContent = `${row.inventory_owner || "库存任务"} · #${row.id}`;
+    $("openTask").href = `/admin?inventory=1&task=${row.id}`;
+    $("openTask").textContent = row.can_huolala ? "顺丰打单或货拉拉交接" : "在发货后台处理此单";
+    const driver = row.express_company === "货拉拉";
+    $("cancelNotice").hidden = !row.can_cancel;
+    $("cancelTask").hidden = driver;
     $("taskKind").textContent = row.inventory_source_kind === "inventory_store_restock" ? "门店补货" : "渠道发货";
     const details = $("taskDetails"); details.replaceChildren();
-    for (const [label, value] of [["任务编号", row.business_id], ["发货状态", row.status], ["面单状态", row.booking_status],
+    for (const [label, value] of [["出库单", row.internal_note], ["任务编号", row.business_id], ["发货状态", row.status], [driver ? "交接状态" : "面单状态", row.booking_status],
       ["收件人", row.recipient_name], ["联系电话", row.phone], ["收件地址", row.address],
-      ["承运商", row.express_company], ["快递单号", row.tracking_no || "尚无有效单号"], ["物流状态", row.tracking_status || "暂无物流状态"]]) {
+      ["承运商", row.express_company], [driver ? "货拉拉单号" : "快递单号", row.tracking_no || "尚无有效单号"], ["物流状态", row.tracking_status || "暂无物流状态"]]) {
       const dt = document.createElement("dt"), dd = document.createElement("dd");
       dt.textContent = label; dd.textContent = value || "—"; details.append(dt, dd);
     }
     const items = $("taskItems"); items.replaceChildren();
     row.items.forEach(item => { const li = document.createElement("li"); li.textContent = `${item.name} × ${item.quantity}`; items.append(li); });
-    $("cancelHint").textContent = row.physical_shipped_at ? "实物已发出：" + row.physical_shipped_at + "，不能再回收面单。" :
+    $("cancelHint").textContent = driver ? "货拉拉以昆明店实际收货为准，无需查询物流。" :
+      row.status === "待处理" && row.booking_status === "未下单" ? "请前往发货后台选择配送方式。" :
+      row.physical_shipped_at ? "实物已发出：" + row.physical_shipped_at + "，不能再回收面单。" :
       row.can_cancel ? "请核对收件信息和单号后操作。" :
       row.booking_status === "已取消" ? "旧面单已取消，请回发货后台选择昆明方案重新打单。" : "此任务当前不能取消，请在发货后台核对状态。";
   }
@@ -66,7 +73,7 @@
     try {
       await request("/api/login", {method: "POST", body: JSON.stringify({username: form.get("username"), password: form.get("password")})});
       formNode.elements.password.value = "";
-      await refresh(); notice("已读取当前任务。取消前请核对。");
+      await refresh(); notice("已读取当前任务。");
     } catch (error) { task = null; $("taskPanel").hidden = true; notice(error.message, true); }
     finally { loading(false); }
   });
@@ -90,7 +97,7 @@
   });
   if (!/^[1-9][0-9]{0,11}$/.test(id) || parameters.size !== 1) { notice("库存任务链接无效，请从新中台重新打开。", true); return; }
   loading(true);
-  refresh().then(() => notice("已读取当前任务。取消前请核对。")).catch(error => {
+  refresh().then(() => notice("已读取当前任务。")).catch(error => {
     task = null; $("loginPanel").hidden = error.status !== 401;
     notice(error.status === 401 ? "请使用总部账号登录后查看此任务。" : error.message, error.status !== 401);
   }).finally(() => loading(false));

@@ -517,6 +517,8 @@ def tracking_service_result_from_error(exc: AppError, last_event: str = "") -> D
 
 
 def refresh_tracking_for_shipment(shipment: Dict[str, Any], *, persist=True) -> Dict[str, Any]:
+    if shipment.get("tracking_provider") == "huolala":
+        raise AppError("货拉拉由门店确认收货，无需查询快递物流。", 409)
     try:
         result = query_tracking(shipment)
     except AppError as exc:
@@ -1105,6 +1107,12 @@ class Handler(RequestReadLimitsMixin, BaseHTTPRequestHandler):
 
         user = self.require_user()
 
+        driver_task = re.fullmatch(r"/api/admin/inventory-tasks/([1-9][0-9]{0,11})/huolala", path)
+        if driver_task and self.command == "POST":
+            self.require_admin(user)
+            from inventory_integration import confirm_huolala
+            self.send_json(confirm_huolala(DB, int(driver_task[1]), user, self.read_json()))
+            return
         confirm_task = re.fullmatch(r"/api/admin/inventory-tasks/([1-9][0-9]{0,11})/confirm-shipped", path)
         if confirm_task and self.command == "POST":
             self.require_admin(user)
@@ -1897,11 +1905,16 @@ def main() -> None:
     PRODUCT_FILE_PATH = args.products
     SESSION_SECURE = env_flag("SCENTPOOL_SESSION_SECURE") or production
     DB = Database(args.db)
+    if production:
+        from inventory_backup import before_plans, verify_counts
+        baseline = before_plans(DB)
     DB.initialize(
         args.products,
         production=production,
         admin_password=os.environ.get("SCENTPOOL_ADMIN_PASSWORD", ""),
     )
+    if production:
+        verify_counts(DB, baseline)
     if production and DB.default_credentials_active():
         raise RuntimeError("生产数据库仍可使用默认账号密码登录，请先重置 admin 和门店账号密码。")
 

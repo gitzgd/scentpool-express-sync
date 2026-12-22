@@ -30,7 +30,7 @@ python3 server.py --host 0.0.0.0 --port 8765
 
 ## 环境变量
 
-进销存接口默认只读；`SCENTPOOL_INVENTORY_READ_ONLY=dispatch_only` 只增加待打单创建权限，不开放商品回写、接口取号。使用独立的
+进销存接口默认只读；`SCENTPOOL_INVENTORY_READ_ONLY=dispatch_only` 增加备货通知和撤销、待打单创建、货拉拉收货回写，不开放商品回写、接口取号。使用独立的
 `SCENTPOOL_INVENTORY_TOKEN`（64 至 256 位字母/数字/下划线/连字符，建议随机32字节hex）；
 缺失或与审计令牌相同则接口返回503。不能将令牌放入浏览器、URL、代码或日志。
 接口边界、同键重试和恢复续读协议见 [集成说明](docs/features/inventory-integration.md)。

@@ -4,6 +4,7 @@ const state = {
   productsGrouped: null,
   productsAll: [],
   shipments: [],
+  inventoryPlans: {},
   adminShipmentSummary: { total: 0 },
   storeShipments: [],
   storeShipmentSummary: { total: 0 },
@@ -76,6 +77,11 @@ let activeDataLoads = 0;
 let pageEpoch = 0;
 let viewRevision = 0;
 let renderSequence = 0;
+const entryQuery = new URLSearchParams(location.search);
+const entryTask = entryQuery.get("task");
+let initialInventoryView = location.pathname === "/admin" && entryQuery.get("inventory") === "1"
+  ? { shipment_group:"inventory", status:entryTask ? "" : "待处理", ...(/^[1-9][0-9]{0,11}$/.test(entryTask) ? {id:entryTask} : {}) }
+  : null;
 let currentRoute = `${location.pathname}${location.search}`;
 const loadVersions = new Map();
 const activeReadControllers = new Set();
@@ -118,6 +124,7 @@ function invalidatePage({ clearIdentity = false } = {}) {
   state.batchPreviewLoading = false;
   if (clearIdentity) {
     state.stores = []; state.productsGrouped = null; state.productsAll = [];
+    state.inventoryPlans = {};
     state.shipments = []; state.storeShipments = []; state.returnOrders = []; state.storeReturnOrders = [];
     state.adminBoardLoaded = state.storeBoardLoaded = false;
     state.activeShippingBatch = null; state.trackingTasks.clear(); state.trackingTasksOverflow = false;
@@ -216,7 +223,7 @@ function renderRecipientCell(row) {
     <span class="muted recipient-phone" translate="no">${escapeHtml(row.phone)}</span>
     <span class="recipient-address">${escapeHtml(row.address)}</span>
     ${recipientEditable(row) ? `<button class="btn secondary small" type="button" data-edit-recipient="${Number(row.id)}">编辑收件信息</button>` :
-      row.status === "待处理" ? `<span class="muted mini">已进入面单流程，收件信息已锁定</span>` : ""}`;
+      row.shipment_group === "inventory" ? "" : row.status === "待处理" ? `<span class="muted mini">已进入面单流程，收件信息已锁定</span>` : ""}`;
 }
 
 function openRecipientEditor(row) {
@@ -297,7 +304,7 @@ function bookingStatusClass(status) {
 
 function renderBookingStatus(row) {
   const status = String(row.booking_status || "未下单");
-  if (status === "未下单") return "";
+  if (status === "未下单" || row.tracking_provider === "huolala") return "";
   return `
     <div class="booking-status-block">
       <span class="status ${bookingStatusClass(status)}">${escapeHtml(status === "排队中" || status === "提交中" ? "面单处理中" : status)}</span>
@@ -792,6 +799,7 @@ async function loadShipments({ loadSummary = true } = {}) {
   ]);
   current();
   state.shipments = data.shipments || [];
+  state.inventoryPlans = data.inventory_plans || {};
   state.adminShipmentPagination = data.pagination || { page: 1, page_size: SHIPMENT_PAGE_SIZE, total: state.shipments.length, total_pages: 1 };
   state.adminShipmentPage = state.adminShipmentPagination.page || 1;
   state.statuses = data.statuses || state.statuses;
@@ -2458,7 +2466,7 @@ function renderShippingBatchPreview() {
         ${eligible.map((row) => `
           <div class="batch-order-row" data-batch-shipment="${row.id}">
             <input class="batch-order-checkbox" type="checkbox" data-batch-select value="${row.id}" aria-label="选择订单 ${escapeHtml(row.business_id)}" ${selectedIds.has(Number(row.id)) ? "checked" : ""} />
-            <div>${shipmentTypeBadge(row)}<strong>${escapeHtml(row.business_id)}</strong><div class="muted mini">${escapeHtml(row.store_name_snapshot)} · ${escapeHtml(row.recipient_name)} · ${escapeHtml(row.address)}</div>${row.return_unsigned_warning ? `<p class="notice">退货尚未签收，请总部核对后决定发货</p>` : ""}</div>
+            <div>${shipmentTypeBadge(row)}<strong>${escapeHtml(row.inventory_note || row.business_id)}</strong><div class="muted mini">${escapeHtml(row.inventory_owner || row.store_name_snapshot)} · ${escapeHtml(row.recipient_name)} · ${escapeHtml(row.address)}</div>${driverButton(row)}${row.return_unsigned_warning ? `<p class="notice">退货尚未签收，请总部核对后决定发货</p>` : ""}</div>
             ${preview.profile ? `<span class="status shipped">${escapeHtml(preview.profile.express_company)}</span>` : `<span class="muted">待选择发货方案</span>`}
           </div>
         `).join("") || `<div class="empty">当前筛选没有可下单订单</div>`}
@@ -2805,6 +2813,77 @@ function renderShippingBatchProgress() {
   `;
 }
 
+function renderInventoryPlans() {
+  const {rows, page, pages, total} = state.inventoryPlans;
+  if (!total) return "";
+  return `<section class="inventory-plans panel panel-pad">
+    <div class="section-title"><h2>待仓库扫码 · ${total} 单</h2><button class="btn secondary small" type="button" data-plan-page="${page}">刷新</button></div>
+    <p class="mini muted">仓库核对本批数量后，订单自动进入下方打单列表。备货中的订单无法取号。</p>
+    ${rows.map(row => `<div class="inventory-plan"><strong>${escapeHtml(row.owner)}</strong>
+      <span>${row.purpose === "store_restock" ? "门店补货" : "渠道发货"} · ${row.count} 款 · 数量 ${row.quantity}</span>
+      <span class="mini">${escapeHtml(row.note)}</span><span class="muted mini">${escapeHtml(formatDate(row.created_at))}</span></div>`).join("")}
+    ${pages > 1 ? `<div class="inline-actions"><button class="btn secondary small" data-plan-page="${page-1}" ${page===1 ? "disabled" : ""}>上一页</button>
+      ${page} / ${pages}<button class="btn secondary small" data-plan-page="${page+1}" ${page===pages ? "disabled" : ""}>下一页</button></div>` : ""}
+  </section>`;
+}
+
+function driverButton(row) {
+  if (!row.can_huolala) return "";
+  return `<button class="btn secondary small" type="button" data-driver-delivery="${row.id}" data-driver-ref="${escapeHtml(row.inventory_source_ref)}">货拉拉</button>`;
+}
+
+async function showDriverHandoff(node) {
+  const id = Number(node.dataset.driverDelivery);
+  if (state.batchPreviewLoading || document.querySelector(".driver-dialog")) return;
+  const {task} = await withButtonBusy(node, "核对中…", () => api(`/api/admin/inventory-tasks/${id}`));
+  if (!node.isConnected) return;
+  if (!task.can_huolala || task.inventory_source_ref !== node.dataset.driverRef) {
+    throw new Error("这笔补货已处理或已进入打单流程，请刷新核对。");
+  }
+  const dialog = document.createElement("dialog");
+  dialog.className = "special-context-dialog driver-dialog";
+  dialog.setAttribute("aria-labelledby", "driverTitle");
+  dialog.innerHTML = `<form>
+    <h2 id="driverTitle">昆明店 · 货拉拉交接</h2>
+    <p>${escapeHtml(task.internal_note)}<br><span class="mini muted">${escapeHtml(task.address)}</span></p>
+    <details><summary>交接明细 · ${task.items.length} 款 · 数量 ${task.items.reduce((total,i)=>total+i.quantity,0)}</summary><ul>${task.items.map(i => `<li>${escapeHtml(i.name)} × ${i.quantity}</li>`).join("")}</ul></details>
+    <label>货拉拉订单号<input class="input" name="number" maxlength="64" required autocomplete="off" autofocus></label>
+    <p class="notice">司机接货后再确认。系统将通知仓库扣减本批库存，门店收齐后自动完结。无需打单或查询快递物流。</p>
+    <div class="form-error" role="alert"></div>
+    <div class="inline-actions"><button type="button" class="btn secondary">返回</button><button type="submit" class="btn primary">确认已交司机</button></div>
+  </form>`;
+  const form = dialog.querySelector("form"), back = dialog.querySelector('[type="button"]');
+  const number = form.elements.number, message = dialog.querySelector('[role="alert"]');
+  const close = () => { activeConfirmations.delete(close); dialog.close(); dialog.remove(); };
+  activeConfirmations.add(close);
+  back.addEventListener("click", close);
+  dialog.addEventListener("cancel", e => { e.preventDefault(); if (!back.disabled) close(); });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const tracking_no = number.value.trim();
+    if (back.disabled) return;
+    if (!tracking_no) { message.textContent = "请填写货拉拉订单号。"; number.focus(); return; }
+    back.disabled = number.disabled = true;
+    message.textContent = "";
+    try {
+      await withButtonBusy(dialog.querySelector('[type="submit"]'), "正在确认…", () =>
+        api(`/api/admin/inventory-tasks/${id}/huolala`, {method:"POST",
+          body: JSON.stringify({reference:task.inventory_source_ref, tracking_no})}));
+      close();
+      // An old batch preview must not accidentally book the same shipment.
+      beginLoad("batchPreview"); state.batchPreviewLoading = false;
+      clearShipmentSelections();
+      toast("货拉拉交接已记录，等待昆明店收货。");
+      render();
+    } catch (error) {
+      back.disabled = number.disabled = false;
+      message.textContent = error.message || "请刷新并核对此单的交接结果。";
+    }
+  });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+}
+
 function renderAdminShipmentSummary() {
   const counts = state.adminShipmentSummary || {};
   return `<span class="count-pill">当前范围 ${counts.total || 0} 单</span>${["待处理","已发货","已签收","异常"].map(status => `<span class="count-pill">${status} ${counts[status] || 0}</span>`).join("")}`;
@@ -2813,6 +2892,10 @@ function renderAdminShipmentSummary() {
 async function renderAdmin({ refreshData = true } = {}) {
   const currentView = beginView();
   captureAdminRowDrafts();
+  if (initialInventoryView) {
+    state.adminFilters = initialInventoryView;
+    initialInventoryView = null;
+  }
   if (refreshData) {
     const loads = [loadShipments()];
     if (!state.adminBoardLoaded) {
@@ -2832,7 +2915,7 @@ async function renderAdmin({ refreshData = true } = {}) {
   const content = `
     ${pageHead(
       "发货后台",
-      "总部统一处理门店与进销存任务。补货和渠道发货请选昆明方案，交接后确认实物发出。",
+      "进销存打单默认昆明顺丰。昆明店补货也可改用货拉拉，交给司机时登记订单号。",
       `<div class="actions">
         ${renderTaskAlertTrigger()}
         <button class="btn primary" id="previewShippingBatch" type="button">批量打单</button>
@@ -2845,6 +2928,7 @@ async function renderAdmin({ refreshData = true } = {}) {
     )}
     <div id="taskAlertDialogHost">${renderTaskAlertDialog()}</div>
     ${classificationFilters("admin")}
+    <div id="inventoryPlanBoard">${renderInventoryPlans()}</div>
     ${renderBatchPrintPanel()}
     <div id="shippingBatchPreviewHost">${renderShippingBatchPreview()}</div>
     <div id="shippingBatchProgressHost">${renderShippingBatchProgress()}</div>
@@ -2946,9 +3030,14 @@ function renderAdminShipmentStatusCell(row) {
 }
 
 function renderAdminShipmentShippingCell(row) {
+  if (row.tracking_provider === "huolala") {
+    return `<div class="tracking-panel"><strong>货拉拉 · ${escapeHtml(row.tracking_status)}</strong>
+      <span>${escapeHtml(row.tracking_no)}</span><button class="btn secondary small" data-copy-tracking="${escapeHtml(row.tracking_no)}" type="button">复制</button>
+      <span class="mini muted">以门店收货为准</span></div>`;
+  }
   if (row.shipment_group === "inventory" && !row.tracking_no) {
     return row.booking_status === "下单失败" ? `<div class="inline-failure">取号失败：${escapeHtml(row.booking_error || "请核对原批次")}</div>`
-      : '<span class="mini">进销存已核对 · 仅昆明方案</span>';
+      : '<span class="mini">仓库已核对数量</span>';
   }
   const origin = row.fulfillment_name ? `<div class="mini"><strong>${escapeHtml(row.fulfillment_name)}</strong></div>` : "";
   if (!shipmentShippingEditing(row)) {
@@ -2981,6 +3070,10 @@ function renderAdminShipmentShippingCell(row) {
 }
 
 function renderAdminShipmentOrderCell(row) {
+  if (row.shipment_group === "inventory") {
+    return `<div class="admin-order-cell">${shipmentTypeBadge(row)}
+      <strong class="order-number" translate="no">${escapeHtml(row.internal_note || row.store_order_no)}</strong></div>`;
+  }
   const editable = row.status === "待处理" && bookingEditable(row);
   if (editable && (state.editingShipmentRemarkId === row.id || state.adminRowDrafts.get(Number(row.id))?.["data-admin-remark"] !== undefined)) {
     return `
@@ -3014,12 +3107,15 @@ function renderShipmentActions(row) {
   if (!bookingEditable(row)) {
     const inventory = row.shipment_group === "inventory";
     const canCancel = row.booking_task_id && row.tracking_no && row.status !== "已签收" && !row.physical_shipped_at && !row.cancel_pending;
-    const handoff = !inventory ? "" : row.physical_shipped_at
+    const handoff = !inventory ? "" : row.tracking_provider === "huolala"
+      ? '<span class="mini muted">已交司机</span>' : row.physical_shipped_at
       ? `<strong class="mini">实物已发出 · ${escapeHtml(formatDate(row.physical_shipped_at))}</strong>`
       : row.cancel_pending ? '<strong class="mini">取消结果待核实，暂停实发</strong>'
       : row.booking_status === "已出单" && row.tracking_no
         ? `<button class="btn primary small" type="button" data-confirm-handoff="${row.id}" data-version="${row.label_version}" data-number="${escapeHtml(row.tracking_no)}">确认实物发出</button>`
-        : '<span class="mini muted">待成功取号后确认实发</span>';
+        : row.status === "待处理" && ["未下单", "已取消"].includes(row.booking_status)
+          ? `<button class="btn primary small" type="button" data-inventory-label="${row.id}">顺丰打单</button>${driverButton(row)}`
+          : '<span class="mini muted">待成功取号后确认实发</span>';
     return `
       <div class="shipment-actions">
         ${handoff}
@@ -3027,7 +3123,7 @@ function renderShipmentActions(row) {
         ${row.label_url && row.label_print_status !== "打印成功" ? `<button class="btn secondary small" data-label-printed="${row.id}" type="button">标记已打印</button>` : ""}
         ${row.label_print_type === "CLOUD" && row.booking_task_id ? `<button class="btn secondary small" data-reprint-label="${row.id}" type="button">复打面单</button>` : ""}
         ${canCancel ? `<button class="btn danger small" data-cancel-label="${row.id}" data-version="${row.label_version || ""}" type="button">取消并回收面单</button>` : ""}
-        ${row.tracking_no ? `<button class="btn secondary small" data-refresh-tracking="${row.id}" type="button">查物流</button>` : ""}
+        ${row.tracking_no && row.tracking_provider !== "huolala" ? `<button class="btn secondary small" data-refresh-tracking="${row.id}" type="button">查物流</button>` : ""}
         ${shippedAt}
       </div>
     `;
@@ -3084,7 +3180,7 @@ function renderShipmentTable(shipments) {
                     <strong class="business-id" translate="no">${escapeHtml(shipmentBusinessId(row))}</strong>
                   </td>
                   <td class="created-cell">${escapeHtml(formatDate(row.created_at))}</td>
-                  <td class="store-cell">${escapeHtml(row.store_name_snapshot)}</td>
+                  <td class="store-cell">${escapeHtml(row.inventory_owner || row.store_name_snapshot)}</td>
                   <td>${renderAdminShipmentOrderCell(row)}</td>
                   <td class="recipient-cell" data-recipient-cell="${row.id}">
                     ${renderRecipientCell(row)}
@@ -3183,6 +3279,22 @@ function bindAdmin(root = document) {
     getElementById: id => root.querySelector(`#${id}`),
   };
   if (root === document) bindTaskAlertControls();
+  dom.querySelectorAll("[data-plan-page]").forEach(node => node.addEventListener("click", async () => {
+    state.adminFilters.plan_page = node.dataset.planPage;
+    await withButtonBusy(node, "读取中…", () => render());
+  }));
+  dom.querySelectorAll("[data-driver-delivery]").forEach(node => node.addEventListener("click", async () => {
+    try { await showDriverHandoff(node); } catch (error) { errorToast(error); }
+  }));
+  dom.querySelectorAll("[data-inventory-label]").forEach(node => node.addEventListener("click", async () => {
+    if (state.batchPreviewLoading) return;
+    try {
+      const filters = {shipment_group: "inventory", id: Number(node.dataset.inventoryLabel), status: "待处理"};
+      await withButtonBusy(node, "读取中…", () => loadShippingBatchPreview(filters, {profileId: "kunming_sf"}));
+      updateBatchPreviewUi();
+      document.getElementById("shippingBatchPreviewHost")?.scrollIntoView({behavior:"smooth"});
+    } catch (error) { errorToast(error); }
+  }));
   dom.getElementById("openBatchPrint")?.addEventListener("click", () => {
     state.batchPrintSelectedIds = batchPrintableShipments().map((row) => Number(row.id));
     state.batchPrintOpen = true;
@@ -3303,8 +3415,9 @@ function bindAdmin(root = document) {
           date_to: state.adminFilters.date_to,
           q: state.adminFilters.q,
         };
-        // Never reuse a default or the previous batch's profile.
-        await withButtonBusy(event.currentTarget, "正在加载…", () => loadShippingBatchPreview(filters, { profileId: "" }));
+        // Only scopes restricted to inventory may preselect Kunming SF.
+        const profileId = filters.shipment_group === "inventory" || BOARD_TYPES[filters.shipment_type]?.[2] === "inventory" ? "kunming_sf" : "";
+        await withButtonBusy(event.currentTarget, "正在加载…", () => loadShippingBatchPreview(filters, {profileId}));
         updateBatchPreviewUi(); updateShippingBatchUi(); scheduleShippingBatchPoll();
       } catch (error) {
         errorToast(error);
