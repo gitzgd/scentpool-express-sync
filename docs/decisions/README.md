@@ -12,6 +12,8 @@
 
 当前记录：
 
+- [ADR-0012 备货通知与昆明店本地配送](ADR-0012-inventory-delivery.md) 记录备货、扫码转单、交司机和签收的权限与状态。
+
 - [`ADR-0010-current-effective-fulfillment-reports.md`](ADR-0010-current-effective-fulfillment-reports.md)：渠道与归属独立，以当前有效面单只读聚合，取消联动、不建设库存账。
 
 - [`ADR-0009-immutable-fulfillment-profiles.md`](ADR-0009-immutable-fulfillment-profiles.md)：发货方案独立于门店，提交时锁定配置，历史面单和重试不随默认地址变化。

@@ -4,10 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="same-origin">
-  <title>库存发货任务 · 万物香铺</title>
+  <link rel="icon" href="data:," />
+    <title>库存发货任务 · 万物香铺</title>
   <link rel="stylesheet" href="/static/styles.css">
   <link rel="stylesheet" href="/static/inventory-task.css">
-  <script src="/static/inventory-task.js" defer></script>
+  <script src="/static/inventory-task.js?v=20261222-driver" defer></script>
 </head>
 <body>
 <main class="inventory-task-page">
@@ -26,7 +27,8 @@
     <div class="task-heading"><h2 id="taskTitle"></h2><span id="taskKind" class="shipment-type"></span></div>
     <dl id="taskDetails"></dl>
     <h3>寄送明细</h3><ul id="taskItems"></ul>
-    <p class="notice">只有快递平台确认取消且系统保存成功后，旧面单才会回收。取消后请回新中台刷新状态，再发起换单；本页不会自动重新下单或调整库存。</p>
+    <a class="btn primary" id="openTask" href="/admin?inventory=1">前往发货后台</a>
+    <p class="notice" id="cancelNotice">只有快递平台确认取消且系统保存成功后，旧面单才会回收。取消后请回新中台刷新状态，再发起换单；本页不会自动重新下单或调整库存。</p>
     <div class="task-actions">
       <button id="refreshTask" class="btn secondary" type="button">刷新任务状态</button>
       <button id="cancelTask" class="btn danger" type="button" disabled>取消并回收此面单</button>

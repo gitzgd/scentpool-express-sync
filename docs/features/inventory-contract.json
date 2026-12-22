@@ -21,7 +21,7 @@
     "same_key": "Explicit POST of the same key and original profile/revision requeues only a failed original current batch, preserving its provider request id and immutable configuration. Concurrent repeats while queued/running/success do not create or requeue another job. GET never retries. Do not automatically loop POST on failed status.",
     "new_key": "Rejected once a task has attempted booking, including failure/unknown outcome. Allowed only after confirmed provider cancellation has been persisted and original request identity cleared.",
     "cancelled_old_key": "Returns original batch identity with current dispatch status; never reactivates a cancelled label or newer attempt.",
-    "cancel": "No inventory cancellation API in v1. Operator opens headquarters_session_ui deep link, signs in to the original express system as headquarters, checks recipient and active label, and manually confirms the existing provider cancellation API. Failed/unknown cancellation never clears label; stale expected_cancel_version returns 409 before provider call. No automatic cancellation, rebooking or inventory posting.",
+    "cancel": "No carrier label cancellation API in v1. Operator opens headquarters_session_ui deep link, signs in to the original express system as headquarters, checks recipient and active label, and manually confirms the existing provider cancellation API. Failed/unknown cancellation never clears label; stale expected_cancel_version returns 409 before provider call. No automatic cancellation, rebooking or inventory posting.",
     "late_results": "Results from cancelled/replaced batches or older recovered worker attempts are ignored; no inventory count resurrection. New booking after cancellation uses a new key/provider request id."
   },
   "authentication": {
@@ -30,8 +30,8 @@
     "minimum_length": 64,
     "disabled_without_token": true,
     "audit_token_or_browser_session_accepted": false,
-    "read_only_default": "SCENTPOOL_INVENTORY_READ_ONLY defaults to 1. dispatch_only permits only POST /dispatches beyond GET. Product PUT and POST /book return 403 in this mode. 0 is legacy full access.",
-    "physical_handoff": "Only explicit HQ confirmation of a current Kunming inventory label sets physical_shipped_at (ISO 8601 +08:00). Empty otherwise. Deduplicate by dispatch identity, never infer from booking or printing."
+    "read_only_default": "SCENTPOOL_INVENTORY_READ_ONLY defaults to 1. dispatch_only permits POST /plans, /plans/{reference}/cancel, /dispatches and /dispatches/{id}/received beyond GET. Product PUT and POST /book return 403 in this mode. 0 is legacy full access.",
+    "physical_handoff": "Only explicit HQ confirmation of a current Kunming inventory label or eligible local driver handoff sets physical_shipped_at (ISO 8601 +08:00). Empty otherwise. Deduplicate by dispatch identity, never infer from booking or printing."
   },
   "limits": {
     "json_bytes": 65536,
@@ -143,7 +143,26 @@
       "stream_id": "00000000-0000-4000-8000-000000000010",
       "next_checkpoint": "0123456789abcdef0123456789abcdef"
     },
-    "semantics": "Durable monotonic change-notification cursor, coalesced to latest committed state per shipment. Not an accounting movement ledger or point-in-time event replay. Transaction-consistent page; consumer idempotently upserts by shipment id and only advances cursor after successful local transaction. Deleted events are tombstones with id/source_ref/source_kind. Initial import and historical_reference=true are reference-only: never retroactively deduct inventory. Establish consumer baseline before applying live effective-state differences. Channel comes only from matching current successful booking snapshot; unknown is never guessed. No recipient fields, notes, URLs, credentials or raw third-party payloads. See continuation_contract: persist stream_id,next_cursor,next_checkpoint atomically. Always provide stream_id/checkpoint with positive cursors. owner_kind is store or team (unknown on missing owner); store mapping is explicit. standard/store -> dropship; resend or exchange/store -> aftersales; influencer or sample/team -> sample with original team/subtype retained. Unsupported owner/type or temporary materials require reconciliation."
+    "semantics": "Durable monotonic change-notification cursor, coalesced to latest committed state per shipment. Not an accounting movement ledger or point-in-time event replay. Transaction-consistent page; consumer idempotently upserts by shipment id and only advances cursor after successful local transaction. Deleted events are tombstones with id/source_ref/source_kind. Initial import and historical_reference=true are reference-only: never retroactively deduct inventory. Establish consumer baseline before applying live effective-state differences. Channel comes from a matching current successful booking snapshot or verified local driver handoff; unknown is never guessed. No recipient fields, notes, URLs, credentials or raw third-party payloads. See continuation_contract: persist stream_id,next_cursor,next_checkpoint atomically. Always provide stream_id/checkpoint with positive cursors. owner_kind is store or team (unknown on missing owner); store mapping is explicit. standard/store -> dropship; resend or exchange/store -> aftersales; influencer or sample/team -> sample with original team/subtype retained. Unsupported owner/type or temporary materials require reconciliation."
+  },
+  "create_plan": {
+    "method": "POST",
+    "path": "/plans",
+    "request": "Same as create_dispatch plus store_code (inventory store code for restock, empty string for channel). Send empty strings for all three recipient values. No recipient fields persisted. Per-item ceiling 1000000.",
+    "response": "reference and status (备货中, 已转单 or 已取消). No shipment, event or booking until converted by POST /dispatches with the same reference, purpose, owner and note, with items at or below the remaining plan quantities. Use a new reference for the next batch."
+  },
+  "cancel_plan": {
+    "method": "POST",
+    "path": "/plans/{reference}/cancel",
+    "request": {},
+    "response": "reference and status 已取消, including cancellation before creation. Cannot cancel after conversion."
+  },
+  "driver_receipt": {
+    "method": "POST",
+    "path": "/dispatches/{id}/received",
+    "request": {"reference": "dispatch UUID", "tracking_no": "driver order number"},
+    "response": "id, reference and status 已签收. Idempotent for matching local driver handoff only.",
+    "handoff": "HQ confirms delivery to driver for mapped kunming restock only, before any label attempt. Dispatch GET and events expose profile_id=huolala, channel=kunming, booking_status=已出单, status=已发货, tracking_status=待门店收货 and physical_shipped_at. No carrier label or tracking query. Receipt changes status to 已签收 and tracking_status to 已收货."
   },
   "create_dispatch": {
     "method": "POST",

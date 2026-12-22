@@ -94,11 +94,20 @@ def migrate(conn):
     for kind, table in TABLES.items():
         identity = ["tracking_no", "phone", "express_company", "booking_request_id", "status"] if kind == "shipment" else ["tracking_no", "sender_phone", "status"]
         changes = " OR ".join(f"NEW.{c} IS NOT OLD.{c}" for c in identity)
-        eligible = "NEW.status='已发货'" if kind == "shipment" else "NEW.status NOT IN ('已签收','已取消')"
+        eligible = "NEW.status='已发货' AND NEW.tracking_provider<>'huolala'" if kind == "shipment" else "NEW.status NOT IN ('已签收','已取消')"
         # A status change caused by a tracking result invalidates the completed job, not an extra query.
         should_queue = ("NEW.tracking_no IS NOT OLD.tracking_no OR NEW.express_company IS NOT OLD.express_company "
                         "OR NEW.phone IS NOT OLD.phone OR (NEW.status='已发货' AND OLD.status<>'已发货')") if kind == "shipment" else "NEW.tracking_no IS NOT OLD.tracking_no OR NEW.sender_phone IS NOT OLD.sender_phone"
+        # Only replace legacy shipment triggers. Keep return triggers and migrated databases intact.
+        upgrade = ""
+        if kind == "shipment" and conn.execute("""
+                SELECT 1 FROM sqlite_master WHERE type='trigger'
+                AND name IN ('shipments_tracking_revision','shipments_tracking_insert')
+                AND sql NOT LIKE '%huolala%'""").fetchone():
+            upgrade = "DROP TRIGGER IF EXISTS shipments_tracking_revision; DROP TRIGGER IF EXISTS shipments_tracking_insert;"
         conn.executescript(f"""
+            BEGIN IMMEDIATE;
+            {upgrade}
             CREATE TRIGGER IF NOT EXISTS {table}_tracking_revision AFTER UPDATE OF {','.join(identity)} ON {table}
             WHEN {changes}
             BEGIN
@@ -120,6 +129,7 @@ def migrate(conn):
                 UPDATE tracking_jobs SET state='superseded', finished_at=strftime('%s','now')
                     WHERE kind='{kind}' AND record_id=OLD.id AND state IN ('queued','running');
             END;
+            COMMIT;
         """)
 
 
@@ -129,7 +139,7 @@ class TrackingQueue:
 
     @staticmethod
     def eligible(kind):
-        return "tracking_no<>'' AND tracking_signed_at='' AND " + ("status='已发货'" if kind == "shipment" else "status NOT IN ('已签收','已取消')")
+        return "tracking_no<>'' AND tracking_signed_at='' AND " + ("status='已发货' AND tracking_provider<>'huolala'" if kind == "shipment" else "status NOT IN ('已签收','已取消')")
 
     def enqueue(self, conn, kind, row, origin, now):
         previous = conn.execute("SELECT * FROM tracking_jobs WHERE kind=? AND record_id=? AND revision=? AND state IN ('queued','running')", (kind,row["id"],row["tracking_revision"])).fetchone()
@@ -177,6 +187,9 @@ class TrackingQueue:
             rows=conn.execute(f"SELECT id,tracking_revision,tracking_last_checked_at,tracking_no,status,tracking_signed_at FROM {TABLES[kind]} WHERE {where} ORDER BY id LIMIT ?",[*params,MAX_ACTIVE+1]).fetchall()
             if record_id is not None and not rows:
                 raise AppError("记录不存在或无权查看。",404)
+            if kind == "shipment" and record_id is not None and conn.execute(
+                    "SELECT 1 FROM shipments WHERE id=? AND tracking_provider='huolala'", (record_id,)).fetchone():
+                raise AppError("货拉拉由门店确认收货，无需查询快递物流。", 409)
             if len(rows)>MAX_ACTIVE:
                 raise AppError("待查记录超过单次安全范围，请联系总部缩小范围。",413)
             task_id=secrets.token_urlsafe(18)

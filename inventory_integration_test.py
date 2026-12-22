@@ -55,6 +55,25 @@ class IntegrationTests(unittest.TestCase):
     def next_page(self, page, db=None):
         return api.read_events(db or self.db, str(page["next_cursor"]), "100", page["stream_id"], page["next_checkpoint"])
 
+    def test_plan_upgrade_backup(self):
+        import gzip
+        from inventory_backup import before_plans, verify_counts
+        self.create()
+        with self.db.connect() as conn:
+            conn.execute("DROP TABLE inventory_plans")
+        baseline = before_plans(self.db)
+        self.assertEqual(baseline['inventory_dispatches'], 1)
+        archive, = Path(self.tmp.name).glob('before-plans-*/*.gz')
+        self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
+        restored = Path(self.tmp.name) / 'restored.db'
+        restored.write_bytes(gzip.decompress(archive.read_bytes()))
+        self.assertEqual(sqlite3.connect(restored).execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        self.db.initialize("/nonexistent", production=True, admin_password="local-demo-only-2026")
+        verify_counts(self.db, baseline)
+        self.assertIsNone(before_plans(self.db))
+        with self.assertRaises(RuntimeError):
+            verify_counts(self.db, dict(baseline, shipments=baseline['shipments']+1))
+
     def test_auth_separation(self):
         token = "x"*64
         headers = Message()
@@ -142,6 +161,126 @@ class IntegrationTests(unittest.TestCase):
         self.error(409, lambda: api.begin_cancel(self.db,sid,version))
         with self.assertRaises(sqlite3.IntegrityError), self.db.connect() as conn:
             conn.execute("DELETE FROM inventory_handoffs")
+
+    def local_plan(self, code="kunming", owner="昆明店"):
+        shipping = sample_payload(str(uuid.uuid4()))
+        shipping["owner"].update(name=owner, external_id=str(self.users["store"]["store_id"]))
+        shipping["note"] = "WW-SYNTHETIC"
+        plan = dict(shipping, store_code=code, recipient=dict(name="", phone="", address=""))
+        return shipping, plan
+
+    def test_plan_release_rollback_and_tombstone(self):
+        admin = self.users["admin"]
+        dispatch, plan = self.local_plan()
+        ref = plan["reference"]
+        first = api.create_plan(self.db, plan)
+        self.assertEqual(first, {"reference": ref, "status": "备货中"})
+        self.assertEqual(api.create_plan(self.db, plan), first)
+        self.error(409, lambda: api.create_plan(self.db, dict(plan, note="changed")))
+        page = lambda u, **f: self.db.list_shipments_page(u, f, page=1, page_size=5)
+        self.assertEqual(page(self.users["store"])["inventory_plans"], {})
+        self.assertEqual(page(admin, shipment_type="inventory_channel")["inventory_plans"], {})
+        self.assertEqual(page(admin, status="已发货")["inventory_plans"], {})
+        data = page(admin, shipment_group="inventory", q="WW-SYNTHETIC")
+        self.assertFalse(data["shipments"])
+        self.assertEqual(data["inventory_plans"]["rows"][0]["quantity"], 2)
+        self.assertNotIn("recipient", json.dumps(data["inventory_plans"]))
+        self.assertFalse(api.read_events(self.db, "0", "100")["events"])
+        self.assertEqual(self.db.preview_shipping_batch(admin, {}, profile_id="kunming_sf")["eligible_count"], 0)
+        for changed in [dict(owner=dict(dispatch["owner"], name="changed")), dict(note="changed"),
+                        dict(items=[dict(barcode="DEMO-PRODUCT", quantity=3)]),
+                        dict(items=[dict(barcode="other", quantity=1)])]:
+            self.error(409, lambda: api.create_dispatch(self.db, {**dispatch, **changed}))
+        with patch.object(self.db, "_resolve_items", side_effect=AppError("expected")):
+            self.error(400, lambda: api.create_dispatch(self.db, dispatch))
+        self.assertEqual(api.create_plan(self.db, plan), first)
+        dispatch["items"] = [dict(barcode="DEMO-PRODUCT", quantity=1)]
+        actual = api.create_dispatch(self.db, dispatch)
+        self.assertEqual(api.create_dispatch(self.db, dispatch), actual)
+        self.assertEqual(api.create_plan(self.db, plan)["status"], "已转单")
+        self.error(409, lambda: api.cancel_plan(self.db, ref, {}))
+        self.assertFalse(page(admin)["inventory_plans"])
+        self.assertEqual(len(page(admin, q="WW-SYNTHETIC")["shipments"]), 1)
+        for late in (True, False):
+            dispatch, plan = self.local_plan()
+            if not late:
+                api.create_plan(self.db, plan)
+            for _ in range(2):
+                self.assertEqual(api.cancel_plan(self.db, plan["reference"], {})["status"], "已取消")
+            self.assertEqual(api.create_plan(self.db, plan)["status"], "已取消")
+            self.error(409, lambda: api.create_dispatch(self.db, dispatch))
+        self.assertFalse(page(admin)["inventory_plans"])
+
+    def test_driver_delivery_receipt_and_tracking_exclusion(self):
+        from tracking_queue import TrackingQueue
+        admin = self.users["admin"]
+        dispatch, plan = self.local_plan()
+        api.create_plan(self.db, plan)
+        sid = api.create_dispatch(self.db, dispatch)["id"]
+        body = dict(reference=dispatch["reference"], tracking_no="LOCAL-123")
+        self.assertTrue(api.admin_task(self.db, sid, admin)["can_huolala"])
+        preview = self.db.preview_shipping_batch(admin, {}, profile_id="kunming_sf")
+        self.assertTrue(preview["eligible"][0]["can_huolala"])
+        self.error(403, lambda: api.confirm_huolala(self.db, sid, self.users["store"], body))
+        self.error(403, lambda: api.confirm_huolala(self.db, sid, dict(admin, inventory_service=True), body))
+        self.error(409, lambda: api.receive_huolala(self.db, sid, body))
+        self.error(409, lambda: api.confirm_huolala(self.db, sid, admin, dict(body, reference=str(uuid.uuid4()))))
+        self.error(400, lambda: api.confirm_huolala(self.db, sid, admin, dict(body, tracking_no=" ")))
+        before = api.read_events(self.db, "0", "100")
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            sent = list(pool.map(lambda _: api.confirm_huolala(self.db, sid, admin, body), range(5)))
+        self.assertEqual(len({r["physical_shipped_at"] for r in sent}), 1)
+        state = self.next_page(before)["events"][0]["shipment"]
+        for k, v in dict(profile_id="huolala", channel="kunming", status="已发货", booking_status="已出单",
+                         tracking_no=body["tracking_no"], tracking_status="待门店收货", express_company="货拉拉",
+                         physical_shipped_at=sent[0]["physical_shipped_at"]).items():
+            self.assertEqual(state[k], v)
+        self.assertFalse(api.get_dispatch(self.db, sid)["label_available"])
+        self.assertFalse(api.admin_task(self.db, sid, admin)["can_huolala"])
+        self.error(409, lambda: self.db.create_shipping_batch(admin,[dict(id=sid)],{},profile_id="kunming_sf",
+                                                            preview_fingerprint=preview["preview_fingerprint"]))
+        self.error(409, lambda: self.booking(sid))
+        self.error(409, lambda: self.db.booking_for_cancel(sid))
+        self.error(409, lambda: self.db.mark_booking_cancelled(sid))
+        self.error(409, lambda: api.confirm_huolala(self.db, sid, admin, dict(body, tracking_no="other")))
+        self.error(409, lambda: api.receive_huolala(self.db, sid, dict(body, tracking_no="other")))
+        self.assertEqual(self.db.tracking_candidate_count(), 0)
+        self.assertFalse(self.db.tracking_candidates())
+        q = TrackingQueue(self.db)
+        self.assertEqual(q.request(admin, "shipment")["total"], 0)
+        self.error(409, lambda: q.request(admin, "shipment", sid))
+        self.error(409, lambda: self.db.apply_tracking_result(sid, {"is_signed":True}))
+        with self.db.connect() as conn:
+            q.schedule(conn, {"shipment":1})
+            self.assertFalse(conn.execute("SELECT 1 FROM tracking_jobs").fetchone())
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM inventory_handoffs").fetchone()[0], 1)
+        self.db.initialize("/nonexistent", production=True, admin_password="local-demo-only-2026")
+        for _ in range(2):
+            self.assertEqual(api.receive_huolala(self.db, sid, body), {"id":sid,"reference":body["reference"],"status":"已签收"})
+        after = api.get_dispatch(self.db, sid)
+        self.assertEqual(after["status"], "已签收")
+        self.assertEqual(after["tracking_status"], "已收货")
+        self.assertEqual(after["physical_shipped_at"], sent[0]["physical_shipped_at"])
+        self.assertEqual(self.next_page(before)["events"][0]["shipment"]["tracking_status"], "已收货")
+
+    def test_driver_only_kunming_and_never_after_booking(self):
+        admin = self.users["admin"]
+        for code, name, booked in (("other", "昆明店", False), ("kunming", "其他店", False),
+                                   ("kunming", "昆明店", True), ("", "昆明店", False)):
+            dispatch, plan = self.local_plan(code, name)
+            if code:
+                api.create_plan(self.db, plan)
+            sid = api.create_dispatch(self.db, dispatch)["id"]
+            body = dict(reference=dispatch["reference"], tracking_no="LOCAL-123")
+            if booked:
+                self.booking(sid)
+            self.assertFalse(api.admin_task(self.db, sid, admin)["can_huolala"])
+            self.error(409, lambda: api.confirm_huolala(self.db, sid, admin, body))
+            if booked:
+                self.succeed(self.db.claim_next_shipping_job())
+                self.error(409, lambda: api.receive_huolala(self.db, sid, dict(body, tracking_no=api.get_dispatch(self.db, sid)["tracking_no"])))
+                self.db.mark_booking_cancelled(sid)
+                self.error(409, lambda: api.confirm_huolala(self.db, sid, admin, body))
 
     def test_invalid_create_rolls_back(self):
         initial = api.read_events(self.db, "0", "100")
@@ -375,6 +514,23 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual(request(task_path, auth="a"*64)[0], 401)
                 staff_cookie = {"Cookie": "scentpool_session="+self.db.create_session(self.users["store"]["id"])}
                 self.assertEqual(request(task_path, auth="", extra=staff_cookie)[0], 403)
+                dispatch, plan = self.local_plan()
+                with patch.dict(os.environ, {"SCENTPOOL_INVENTORY_READ_ONLY": "1"}):
+                    self.assertEqual(request(prefix+"/plans", "POST", json.dumps(plan))[0], 503)
+                with patch.dict(os.environ, {"SCENTPOOL_INVENTORY_READ_ONLY": "dispatch_only"}):
+                    self.assertEqual(request(prefix+"/plans", "POST", json.dumps(plan))[0], 200)
+                    cancel_path = prefix+"/plans/"+plan["reference"]+"/cancel"
+                    self.assertEqual(request(cancel_path, "POST", "{}")[0], 200)
+                    self.assertEqual(request(prefix+"/dispatches", "POST", json.dumps(dispatch))[0], 409)
+                    dispatch, plan = self.local_plan()
+                    self.assertEqual(request(prefix+"/plans", "POST", json.dumps(plan))[0], 200)
+                    driver_id = json.loads(request(prefix+"/dispatches", "POST", json.dumps(dispatch))[1])["id"]
+                    endpoint = f"/api/admin/inventory-tasks/{driver_id}/huolala"
+                    body = json.dumps(dict(reference=plan["reference"], tracking_no="LOCAL-123"))
+                    self.assertEqual(request(endpoint, "POST", body)[0], 401)
+                    self.assertEqual(request(endpoint, "POST", body, auth="", extra=staff_cookie)[0], 403)
+                    self.assertEqual(request(endpoint, "POST", body, auth="", extra=admin_cookie)[0], 200)
+                    self.assertEqual(request(prefix+f"/dispatches/{driver_id}/received", "POST", body)[0], 200)
                 for auth, headers, expected in [(token, {}, 401), ("", staff_cookie, 403), ("", admin_cookie, 409)]:
                     self.assertEqual(request(task_path + "/confirm-shipped","POST",b"{}",auth=auth,extra=headers)[0],expected)
                 self.assertEqual(request(f"/?inventory_task={sid}", auth="", extra=staff_cookie)[0], 403)

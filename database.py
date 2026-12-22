@@ -3535,11 +3535,12 @@ class Database:
                     (
                         shipments.business_id LIKE ? OR shipments.store_order_no LIKE ? OR shipments.recipient_name LIKE ? OR
                         shipments.phone LIKE ? OR shipments.tracking_no LIKE ? OR
-                        shipments.address LIKE ?
+                        shipments.address LIKE ? OR
+                        (shipments.inventory_source_kind <> 'express' AND shipments.internal_note LIKE ?)
                     )
                     """
                 )
-                params.extend([q, q, q, q, q, q])
+                params.extend([q, q, q, q, q, q, q])
 
         return where, params
 
@@ -3618,13 +3619,14 @@ class Database:
 
         for row in rows:
             if row["inventory_source_kind"] in INVENTORY_TYPES:
-                from inventory_integration import cancel_version, physical_time, pending_cancel
+                from inventory_integration import cancel_version, physical_time, pending_cancel, can_huolala
                 row.update(type_info(row["inventory_source_kind"]))
                 row["physical_shipped_at"] = physical_time(conn, row["id"])
                 row["label_version"] = cancel_version(row)
                 row["cancel_pending"] = pending_cancel(conn, row["id"])
                 owner = conn.execute("SELECT json_extract(owner_json,'$.name') FROM inventory_dispatches WHERE shipment_id=?", (row["id"],)).fetchone()
                 row["inventory_owner"] = owner[0] if owner else ""
+                row["can_huolala"] = can_huolala(conn, row)
             else:
                 row.update(type_info(row["shipment_type"]))
             row["return_unsigned_warning"] = bool(row["related_return_id"] and row["related_return_status"] != "已签收")
@@ -3668,8 +3670,11 @@ class Database:
                 limit=page_size,
                 offset=(current_page - 1) * page_size,
             )
+            from inventory_integration import plans_for_board
+            plans = plans_for_board(conn, user, filters)
         return {
             "shipments": rows,
+            "inventory_plans": plans,
             "pagination": {
                 "page": current_page,
                 "page_size": page_size,
@@ -4023,6 +4028,13 @@ class Database:
                     company_counts[company]+=1
                     counts[shipment["shipment_type"]] = counts.get(shipment["shipment_type"], 0) + 1
                     if offset<=eligible_count<offset+page_size:
+                        if shipment["inventory_source_kind"] in INVENTORY_TYPES:
+                            from inventory_integration import owned, can_huolala
+                            shipment["can_huolala"] = can_huolala(conn, owned(conn, shipment["id"]))
+                            shipment["inventory_source_ref"], shipment["inventory_owner"], shipment["inventory_note"] = conn.execute(
+                                """SELECT d.reference, json_extract(d.owner_json,'$.name'), s.internal_note
+                                    FROM inventory_dispatches d JOIN shipments s ON s.id=d.shipment_id
+                                    WHERE d.shipment_id=?""", (shipment["id"],)).fetchone()
                         eligible.append({**shipment,**type_info(shipment["shipment_type"]),"express_company":company})
                     eligible_count+=1
                 else:
@@ -4799,6 +4811,7 @@ class Database:
             "shipments.status = '已发货'",
             "shipments.tracking_no <> ''",
             "shipments.tracking_signed_at = ''",
+            "shipments.tracking_provider <> 'huolala'",
         ]
         params: List[Any] = []
         if stale_before:
@@ -4825,6 +4838,7 @@ class Database:
             "shipments.status = '已发货'",
             "shipments.tracking_no <> ''",
             "shipments.tracking_signed_at = ''",
+            "shipments.tracking_provider <> 'huolala'",
         ]
         params: List[Any] = []
         if stale_before:
@@ -4852,6 +4866,8 @@ class Database:
             existing = conn.execute("SELECT * FROM shipments WHERE id = ?", (shipment_id,)).fetchone()
             if not existing:
                 raise AppError("发货单不存在。", 404)
+            if existing["tracking_provider"] == "huolala":
+                raise AppError("货拉拉由门店确认收货。", 409)
             if expected_revision is not None and existing["tracking_revision"] != expected_revision:
                 raise AppError("物流记录已变化，旧查询结果已丢弃。", 409)
             status = status_update or ("已发货" if existing["status"] == "待处理" and tracking_status and tracking_status != "查询失败" else existing["status"])

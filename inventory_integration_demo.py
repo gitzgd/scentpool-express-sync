@@ -109,6 +109,16 @@ def main():
         extra = sample_payload(str(uuid.uuid4()))
         extra.update(purpose="channel",owner={"kind":"channel","external_id":"synthetic","name":"合成渠道"})
         integration.create_dispatch(db, extra)
+        driver_samples = []
+        for n in range(3):
+            task = sample_payload(str(uuid.uuid4()))
+            task["owner"].update(name="昆明店", external_id=str(users["store"]["store_id"]))
+            task["note"] = f"DEMO-KM-{n}-" + "X"*40
+            task["recipient"]["address"] = "合成测试地址，禁止寄送。" * 10
+            task["items"] = [{"barcode": f"UI-DEMO-{i}", "quantity": 3} for i in range(3)]
+            integration.create_plan(db, dict(task, store_code="kunming", recipient=dict(name="", phone="", address="")))
+            if n:
+                driver_samples.append(integration.create_dispatch(db, task)["id"])
         class SyntheticCancelClient:
             key = secret = endpoint = ""
             def cancel_label(self, booking, _settings, _reason):
@@ -142,7 +152,7 @@ def main():
         manifest.write_text(json.dumps({"base_url": base, "token_file": str(token_file),
             "sample_payload_file": str(sample), "database": str(root / "synthetic.db"),
             "synthetic_shipped_samples": examples, "production_ready": False,
-            "inventory_task_samples": inventory_examples,
+            "inventory_task_samples": inventory_examples, "driver_samples": driver_samples,
             "behavior": "book queues real local DB job, synthetic worker succeeds; PDF is blank synthetic only"}, indent=2))
         manifest.chmod(0o600)
         stop = threading.Event()

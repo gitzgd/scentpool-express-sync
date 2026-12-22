@@ -59,6 +59,10 @@ def _migrate(conn):
         """CREATE TABLE IF NOT EXISTS inventory_dispatches(
             reference TEXT PRIMARY KEY, shipment_id INTEGER UNIQUE REFERENCES shipments(id) ON DELETE SET NULL,
             payload_hash TEXT NOT NULL, purpose TEXT NOT NULL, owner_json TEXT NOT NULL)""",
+        """CREATE TABLE IF NOT EXISTS inventory_plans(
+            reference TEXT PRIMARY KEY, status TEXT NOT NULL CHECK(status IN ('备货中','已取消','已转单')),
+            plan_json TEXT NOT NULL, created_at TEXT NOT NULL)""",
+        "CREATE INDEX IF NOT EXISTS idx_inventory_plans_state ON inventory_plans(status,created_at)",
         """CREATE TABLE IF NOT EXISTS inventory_handoffs(
             shipment_id INTEGER PRIMARY KEY REFERENCES shipments(id), label_version TEXT NOT NULL,
             request_id TEXT NOT NULL, tracking_no TEXT NOT NULL, confirmed_by INTEGER NOT NULL,
@@ -170,6 +174,15 @@ def physical_time(conn, sid):
 
 
 def source_evidence(conn, row):
+    # No carrier booking exists for a local driver. Require an immutable
+    # operator handoff for this exact source reference AND order number.
+    if (row["inventory_source_kind"] == "inventory_store_restock"
+            and row["booking_status"] == "已交司机" and row["express_company"] == "货拉拉"
+            and row["tracking_no"] and not row["booking_request_id"]
+            and conn.execute("""SELECT 1 FROM inventory_handoffs
+                WHERE shipment_id=? AND request_id=? AND tracking_no=?""",
+                (row["id"], "huolala:" + row["inventory_source_ref"], row["tracking_no"])).fetchone()):
+        return "huolala", "kunming"
     if not row["booking_request_id"] or not row["tracking_no"] or row["booking_status"] != "已出单":
         return "", "unknown"
     evidence = conn.execute("""SELECT
@@ -200,6 +213,8 @@ def shipment_state(conn, row):
     # is sufficient for reconciliation; never export that free-text identifier.
     result["business_id"] = f"EXP-{row['id']}" if row["inventory_source_kind"] == "express" else row["business_id"]
     result["profile_id"], result["channel"] = source_evidence(conn, row)
+    if result["profile_id"] == "huolala":
+        result["booking_status"] = "已出单"  # v1 dispatch contract, no electronic label
     item_size = conn.execute("SELECT COUNT(*),COALESCE(SUM(length(product_name)+length(product_barcode)),0) FROM shipment_items WHERE shipment_id=?", (row["id"],)).fetchone()
     if item_size[0] > 500 or item_size[1] > 262144:
         raise AppError("单据明细超过接口安全上限，请人工核对；游标未推进。", 413)
@@ -294,8 +309,9 @@ def actor(conn):
     return {"id":uid,"role":"admin","inventory_service":True}
 
 
-def create_dispatch(db, body):
-    exact(body, ("reference","purpose","owner","recipient","items","note"))
+def normalize_dispatch(body, *, plan=False):
+    keys = ("reference", "purpose", "owner", "recipient", "items", "note")
+    exact(body, (*keys, "store_code") if plan else keys)
     reference = identity(body["reference"])
     purpose = body["purpose"]
     if not isinstance(purpose,str) or purpose not in SOURCE_KINDS:
@@ -304,8 +320,8 @@ def create_dispatch(db, body):
     owner = {k:text(v,"归属信息",100) for k,v in body["owner"].items()}
     if owner["kind"] != ("store" if purpose == "store_restock" else "channel"):
         raise AppError("用途与归属类型不匹配。")
-    recipient = {k:text(body["recipient"][k],"收件信息",limit) for k,limit in (("name",100),("phone",80),("address",1000))}
-    if not re_phone_ok(recipient["phone"]):
+    recipient = {k:text(body["recipient"][k],"收件信息",limit,empty=plan) for k,limit in (("name",100),("phone",80),("address",1000))}
+    if not plan and not re_phone_ok(recipient["phone"]):
         raise AppError("联系电话无效。")
     note = text(body["note"],"内部备注",500,empty=True)
     if not isinstance(body["items"],list) or not 1 <= len(body["items"]) <= 100:
@@ -313,11 +329,108 @@ def create_dispatch(db, body):
     items = []
     for item in body["items"]:
         exact(item,("barcode","quantity"))
-        items.append(dict(barcode=text(item["barcode"],"条码",100),quantity=positive(item["quantity"])))
+        items.append(dict(barcode=text(item["barcode"],"条码",100),quantity=positive(item["quantity"], 1000000 if plan else 100000)))
     if len({i["barcode"] for i in items}) != len(items):
         raise AppError("商品条码重复，请合并数量。")
     items.sort(key=lambda i:i["barcode"])
-    normalized = dict(reference=reference,purpose=purpose,owner=owner,recipient=recipient,items=items,note=note)
+    if plan:
+        code = text(body["store_code"], "门店编码", 64, empty=True)
+        if (purpose == "channel" and code) or (purpose == "store_restock" and not code):
+            raise AppError("门店编码与发货用途不匹配。")
+        # Intentionally do not store recipient fields on a pre-scan notice.
+        return dict(purpose=purpose, owner=owner, store_code=code, items=items, note=note)
+    return dict(reference=reference,purpose=purpose,owner=owner,recipient=recipient,items=items,note=note)
+
+
+def create_plan(db, body):
+    plan = normalize_dispatch(body, plan=True)
+    reference = identity(body["reference"])
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        old = conn.execute("SELECT * FROM inventory_plans WHERE reference=?", (reference,)).fetchone()
+        if old:
+            if old["status"] != "已取消" and json.loads(old["plan_json"]) != plan:
+                raise AppError("原备货计划不同，请核对原单。", 409)
+            return {"reference": reference, "status": old["status"]}
+        if conn.execute("SELECT 1 FROM inventory_dispatches WHERE reference=?", (reference,)).fetchone():
+            raise AppError("此编号已有发货任务，请核对原单。", 409)
+        conn.execute("INSERT INTO inventory_plans VALUES(?,'备货中',?,?)",
+                     (reference, json.dumps(plan, ensure_ascii=False), now_text()))
+    return {"reference": reference, "status": "备货中"}
+
+
+def cancel_plan(db, reference, body):
+    exact(body, ())
+    reference = identity(reference)
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM inventory_dispatches WHERE reference=?", (reference,)).fetchone():
+            raise AppError("已转发货任务，不能撤销备货计划。", 409)
+        # A cancellation can arrive before the original after network failure.
+        conn.execute("""INSERT INTO inventory_plans VALUES(?,'已取消','{}',?)
+            ON CONFLICT(reference) DO UPDATE SET status='已取消' WHERE status='备货中'""",
+                     (reference, now_text()))
+    return {"reference": reference, "status": "已取消"}
+
+
+def release_plan(conn, shipment):
+    row = conn.execute("SELECT * FROM inventory_plans WHERE reference=?", (shipment["reference"],)).fetchone()
+    if not row:
+        return  # Compatibility with existing scanned tasks. No local-driver permission.
+    if row["status"] != "备货中":
+        raise AppError("备货计划已关闭，不能发货。", 409)
+    plan = json.loads(row["plan_json"])
+    limits = {item["barcode"]: item["quantity"] for item in plan["items"]}
+    if (any(plan[k] != shipment[k] for k in ("purpose", "owner", "note"))
+            or any(item["quantity"] > limits.get(item["barcode"], 0) for item in shipment["items"])):
+        raise AppError("发货归属或货品与备货计划不符。", 409)
+    conn.execute("UPDATE inventory_plans SET status='已转单' WHERE reference=?", (shipment["reference"],))
+
+
+def plans_for_board(conn, user, filters):
+    if (user.get("role") != "admin" or user.get("inventory_service")
+            or filters.get("shipment_group") not in (None, "", "inventory")
+            or filters.get("status") not in (None, "", "待处理")
+            or filters.get("shipment_type") not in (None, "", *SOURCE_KINDS.values())
+            or any(filters.get(k) for k in ("handoff", "id", "original_shipment_id", "related_return_id"))):
+        return {}
+    where, params = ["status='备货中'"], []
+    if filters.get("shipment_type"):
+        where.append("json_extract(plan_json,'$.purpose')=?")
+        params.append(filters["shipment_type"].removeprefix("inventory_"))
+    if filters.get("store_id"):
+        where.append("json_extract(plan_json,'$.owner.kind')='store' AND json_extract(plan_json,'$.owner.external_id')=?")
+        params.append(str(filters["store_id"]))
+    for field, comparison in (("date_from", ">="), ("date_to", "<=")):
+        if filters.get(field):
+            where.append(f"substr(created_at,1,10){comparison}?")
+            params.append(str(filters[field]))
+    if filters.get("q"):
+        where.append("(json_extract(plan_json,'$.note') LIKE ? OR json_extract(plan_json,'$.owner.name') LIKE ?)")
+        params.extend([f"%{str(filters['q']).strip()}%"]*2)
+    query = " FROM inventory_plans WHERE " + " AND ".join(where)
+    total = conn.execute("SELECT COUNT(*)" + query, params).fetchone()[0]
+    if not total:
+        return {}
+    raw_page = str(filters.get("plan_page", "1"))
+    if not re.fullmatch(r"[1-9][0-9]{0,7}", raw_page):
+        raise AppError("备货页码无效。")
+    pages = (total + 9) // 10
+    page = min(int(raw_page), pages)
+    rows = []
+    for row in conn.execute("SELECT plan_json,created_at" + query + " ORDER BY created_at DESC,reference LIMIT 10 OFFSET ?",
+                            [*params, (page-1)*10]):
+        plan = json.loads(row["plan_json"])
+        rows.append(dict(owner=plan["owner"]["name"], note=plan["note"], purpose=plan["purpose"],
+                         quantity=sum(item["quantity"] for item in plan["items"]), count=len(plan["items"]),
+                         created_at=row["created_at"]))
+    return dict(rows=rows, total=total, page=page, pages=pages)
+
+
+def create_dispatch(db, body):
+    normalized = normalize_dispatch(body)
+    reference, purpose, owner, recipient, items, note = (normalized[k] for k in
+        ("reference", "purpose", "owner", "recipient", "items", "note"))
     digest = hashlib.sha256(json.dumps(normalized,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
     with db.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -327,6 +440,7 @@ def create_dispatch(db, body):
                 raise AppError("原请求内容不同或任务已删除；不会重复创建。",409)
             sid=old["shipment_id"]
         else:
+            release_plan(conn, normalized)
             resolved = db._resolve_items(conn,items)
             user=actor(conn); store_id=int(conn.execute("SELECT value FROM inventory_meta WHERE key='store_id'").fetchone()[0])
             now=now_text(); number="INV-"+reference
@@ -357,7 +471,8 @@ def get_dispatch(db, sid):
         row=owned(conn,sid); profile,channel=source_evidence(conn,row)
         available=bool(row["booking_status"]=='已出单' and row["tracking_no"] and row["label_url"])
         failed=row["booking_status"]=='下单失败'
-        return dict(id=sid,reference=row["inventory_source_ref"],status=row["status"],booking_status=row["booking_status"],
+        return dict(id=sid,reference=row["inventory_source_ref"],status=row["status"],
+            booking_status="已出单" if profile == "huolala" else row["booking_status"],
             physical_shipped_at=physical_time(conn, sid),
             tracking_no=row["tracking_no"],tracking_status=row["tracking_status"],express_company=row["express_company"],profile_id=profile,channel=channel,
             label_available=available,label_path=f"{PREFIX}/dispatches/{sid}/label" if available else "",
@@ -372,6 +487,7 @@ def admin_task(db, sid, user):
     if row.get("inventory_source_kind") not in SOURCE_KINDS.values():
         raise AppError("库存任务不存在。", 404)
     fields = ("id", "business_id", "inventory_source_kind", "inventory_source_ref", "status", "booking_status",
+              "inventory_owner", "can_huolala", "internal_note",
               "recipient_name", "phone", "address", "tracking_no", "express_company", "tracking_status")
     result = {key: row[key] for key in fields}
     result["items"] = [{"name": i["product_name"], "quantity": i["quantity"]} for i in row["items"]]
@@ -430,6 +546,81 @@ def confirm_physical(db, sid, user, version):
         return {"id": sid, "physical_shipped_at": stamp}
 
 
+def can_huolala(conn, row):
+    if (row["inventory_source_kind"] != "inventory_store_restock" or row["status"] != "待处理"
+            or row["booking_status"] != "未下单" or row["booking_request_id"] or row["tracking_no"]
+            or row["booking_task_id"] or row["label_url"]):
+        return False
+    # Require the explicit inventory store mapping to an active retail store.
+    return bool(conn.execute("""SELECT 1 FROM inventory_dispatches d
+        JOIN inventory_plans p ON p.reference=d.reference
+        JOIN stores s ON CAST(s.id AS TEXT)=json_extract(d.owner_json,'$.external_id')
+        WHERE d.shipment_id=? AND d.reference=? AND d.purpose='store_restock'
+        AND p.status='已转单' AND json_extract(p.plan_json,'$.store_code')='kunming'
+        AND json_extract(d.owner_json,'$.kind')='store' AND json_extract(d.owner_json,'$.name')='昆明店'
+        AND s.active=1 AND s.kind='store'
+        AND NOT EXISTS(SELECT 1 FROM shipping_batch_items b WHERE b.shipment_id=d.shipment_id)
+        AND NOT EXISTS(SELECT 1 FROM inventory_handoffs h WHERE h.shipment_id=d.shipment_id)
+        AND NOT EXISTS(SELECT 1 FROM inventory_cancel_pending c WHERE c.shipment_id=d.shipment_id)""",
+        (row["id"], row["inventory_source_ref"])).fetchone())
+
+
+def driver_identity(row, body):
+    exact(body, ("reference", "tracking_no"))
+    number = text(body["tracking_no"], "货拉拉订单号", 64)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", number):
+        raise AppError("货拉拉订单号仅支持字母、数字、下划线及短横线。")
+    if identity(body["reference"]) != row["inventory_source_ref"]:
+        raise AppError("库存任务已变化，请重新核对。", 409)
+    return number
+
+
+def confirm_huolala(db, sid, user, body):
+    if user.get("role") != "admin" or user.get("inventory_service"):
+        raise AppError("仅总部操作员可确认交接。", 403)
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = owned(conn, sid)
+        number = driver_identity(row, body)
+        if source_evidence(conn, row)[0] == "huolala" and number == row["tracking_no"]:
+            return {"id": sid, "physical_shipped_at": physical_time(conn, sid)}
+        if not can_huolala(conn, row):
+            raise AppError("仅未尝试打单的昆明店补货可交货拉拉，请刷新核对。", 409)
+        now = now_text()
+        existing = conn.execute("SELECT * FROM shipments WHERE id=?", (sid,)).fetchone()
+        times = db._resolved_shipment_times(existing, status="已发货", shipped_at=now,
+            shipped_quality="estimated", shipped_source="driver_handoff_confirmed_at")
+        conn.execute("""UPDATE shipments SET status='已发货',express_company='货拉拉',
+            tracking_no=?,tracking_provider='huolala',tracking_status='待门店收货',booking_status='已交司机',
+            shipped_at=?,shipped_at_quality=?,shipped_at_source=?,updated_at=? WHERE id=?""",
+            (number, times["shipped_at"], times["shipped_at_quality"], times["shipped_at_source"], now, sid))
+        conn.execute("""INSERT INTO inventory_handoffs
+            (shipment_id,label_version,request_id,tracking_no,confirmed_by,confirmed_at)
+            VALUES(?,?,?,?,?,?)""", (sid, cancel_version(owned(conn, sid)),
+            "huolala:" + row["inventory_source_ref"], number, user["id"], now))
+        return {"id": sid, "physical_shipped_at": now}
+
+
+def receive_huolala(db, sid, body):
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = owned(conn, sid)
+        number = driver_identity(row, body)
+        if (source_evidence(conn, row)[0] != "huolala" or number != row["tracking_no"]
+                or row["status"] not in ("已发货", "已签收")):
+            raise AppError("任务与已交接的货拉拉订单不一致。", 409)
+        if row["status"] != "已签收":
+            now = now_text()
+            existing = conn.execute("SELECT * FROM shipments WHERE id=?", (sid,)).fetchone()
+            times = db._resolved_shipment_times(existing, status="已签收", signed_at=now,
+                signed_quality="estimated", signed_source="inventory_receipt_observed_at")
+            conn.execute("""UPDATE shipments SET status='已签收',tracking_status='已收货',
+                tracking_signed_at=?,tracking_signed_at_quality=?,tracking_signed_at_source=?,updated_at=? WHERE id=?""",
+                (times["tracking_signed_at"], times["tracking_signed_at_quality"],
+                 times["tracking_signed_at_source"], now, sid))
+        return {"id": sid, "reference": row["inventory_source_ref"], "status": "已签收"}
+
+
 def book_dispatch(db, sid, body):
     exact(body,("profile_id","profile_revision","request_key"))
     profile=text(body["profile_id"],"发货方案",32)
@@ -465,11 +656,12 @@ def put_product(db, barcode, body):
 def handle(handler, db):
     authorize(handler.headers)
     mode = integration_mode()
-    create_only = mode == "dispatch_only" and handler.command == "POST" and handler.path == PREFIX+"/dispatches"
+    create_only = mode == "dispatch_only" and handler.command == "POST" and re.fullmatch(
+        PREFIX + r"/(?:plans|plans/[0-9a-f-]{36}/cancel|dispatches|dispatches/[1-9][0-9]{0,11}/received)", handler.path)
     if handler.command != "GET" and mode != "read_write" and not create_only:
         handler.close_connection = True
         if mode == "dispatch_only":
-            raise AppError("仅允许创建待打单任务；商品回写和接口取号未开放。", 403)
+            raise AppError("仅允许操作备货计划、创建待打单任务和回传货拉拉签收。", 403)
         raise AppError("联动处于只读核对阶段，暂不接收商品修改或创建面单任务。", 503)
     if not SLOTS.acquire(blocking=False):
         raise AppError("库存集成正在处理其他请求，请稍后沿用原标识重试。",503)
@@ -491,6 +683,11 @@ def handle(handler, db):
             body=handler.read_json()
         if path==PREFIX+"/catalog" and handler.command=="GET": result=catalog(db)
         elif path==PREFIX+"/events" and handler.command=="GET": result=read_events(db,query.get("cursor",["0"])[0],query.get("limit",["100"])[0],query.get("stream_id",[""])[0],query.get("checkpoint",[""])[0])
+        elif path == PREFIX+"/plans" and handler.command == "POST": result = create_plan(db, body)
+        elif handler.command == "POST" and (match := re.fullmatch(PREFIX+r"/plans/([0-9a-f-]{36})/cancel", path)):
+            result = cancel_plan(db, match[1], body)
+        elif handler.command == "POST" and (match := re.fullmatch(PREFIX+r"/dispatches/([1-9][0-9]{0,11})/received", path)):
+            result = receive_huolala(db, int(match[1]), body)
         elif path==PREFIX+"/dispatches" and handler.command=="POST": result=create_dispatch(db,body)
         elif re.fullmatch(PREFIX+r"/products/[^/]+",path) and handler.command=="PUT": result=put_product(db,unquote(path.rsplit("/",1)[-1]),body)
         elif match:=re.fullmatch(PREFIX+r"/dispatches/([1-9][0-9]{0,11})(/book|/label)?",path):
