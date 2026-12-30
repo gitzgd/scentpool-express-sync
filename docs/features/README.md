@@ -9,7 +9,7 @@
 | [发货单](shipment-pagination.md) | 门店创建、选品局部即时更新、近期记录独立读取、服务端分页看板、筛选、编辑限制、总部处理 | `database.py`, `server.py`, `static/app.js` |
 | [收件信息编辑](recipient-editing.md) | 总部/本店待处理订单姓名电话地址编辑、取号锁定、并发冲突与旧预览保护 | `database.py`, `server.py`, `static/app.js` |
 | [售后与合作发货](special-shipments.md) | 补发/换货/博主/样品分类、合作团队隔离、同店关联、临时物料、幂等提交和分类统计 | `shipment_types.py`, `database.py`, `server.py`, `static/special.js` |
-| [退货单](return-carrier-autodetect.md) | 门店创建、快递公司自动识别、总部看板、商品快照、退货物流 | `database.py`, `tracking.py`, `server.py`, `static/app.js` |
+| [退货单](return-carrier-autodetect.md) | 门店创建、单号去空白与查重、快递公司自动识别、总部看板、商品快照、退货物流 | `database.py`, `tracking.py`, `server.py`, `static/app.js` |
 | [发货与签收时间完整性](shipment-time-integrity.md) | 写入约束、证据等级、历史聚合预览与受控修复 | `database.py`, `tracking.py`, `manage.py` |
 | 物流 | 快递100查询、自动/手动同步、签收更新 | `tracking.py`, `server.py` |
 | [电子面单与发货方案](fulfillment-profiles.md) | 版纳圆通仅保留历史，昆明中通/昆明顺丰手动选择且保留跨页勾选、顺丰取号描述与商品区分离、菜鸟授权、模板保护、网点余额、不可变批次配置、取消、复打 | `fulfillment_profiles.py`, `shipping.py`, `database.py`, `server.py` |

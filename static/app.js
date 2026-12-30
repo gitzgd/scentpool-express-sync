@@ -2022,13 +2022,17 @@ function validReturnItems() {
   return validItems(state.returnItems);
 }
 
+function cleanReturnNumber(value) {
+  return String(value ?? "").replace(/[\s\u001c-\u001f\u0085\u200b\u2060]+/gu, "");
+}
+
 function captureReturnDraft() {
   const form = document.getElementById("returnForm");
   if (!form) return;
   const data = new FormData(form);
   state.returnDraft = {
     store_id: data.get("store_id") || "",
-    tracking_no: data.get("tracking_no") || "",
+    tracking_no: cleanReturnNumber(data.get("tracking_no")),
     sender_phone: data.get("sender_phone") || "",
     remark: data.get("remark") || "",
   };
@@ -2092,7 +2096,7 @@ async function renderReturnNew() {
             </div>
             <div class="field">
               <label for="returnTrackingNo">退货快递单号</label>
-              <input class="input" id="returnTrackingNo" name="tracking_no" value="${escapeHtml(state.returnDraft.tracking_no)}" required />
+              <input class="input" id="returnTrackingNo" name="tracking_no" value="${escapeHtml(state.returnDraft.tracking_no)}" placeholder="可直接粘贴，自动去除空格" required />
             </div>
             <div class="field">
               <label for="returnSenderPhone">联系电话（顺丰查询建议填写）</label>
@@ -2128,6 +2132,17 @@ async function renderReturnNew() {
 }
 
 function bindReturnNew() {
+  const number = document.getElementById("returnTrackingNo");
+  function removeSpaces() {
+    const raw = number.value;
+    const clean = cleanReturnNumber(raw);
+    if (raw === clean) return;
+    const caret = cleanReturnNumber(raw.slice(0, number.selectionStart)).length;
+    number.value = clean;
+    number.setSelectionRange(caret, caret);
+  }
+  number.addEventListener("input", event => { if (!event.isComposing) removeSpaces(); });
+  number.addEventListener("compositionend", removeSpaces);
   document.querySelectorAll("[data-return-item-category]").forEach((node) => {
     node.addEventListener("change", (event) => {
       const index = Number(event.currentTarget.dataset.returnItemCategory);
@@ -2176,7 +2191,7 @@ function bindReturnNew() {
     if (busyOperations.has(submitButton)) return;
     const form = new FormData(event.currentTarget);
     const payload = {
-      tracking_no: form.get("tracking_no"),
+      tracking_no: state.returnDraft.tracking_no,
       sender_phone: form.get("sender_phone"),
       remark: form.get("remark"),
       items: validReturnItems(),
