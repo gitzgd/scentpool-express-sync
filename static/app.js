@@ -1474,6 +1474,7 @@ async function renderSubmit() {
   document.getElementById("app").innerHTML = shell(content);
   bindCommon();
   bindSubmit();
+  if (state.user.receipt_scan) void mountReceipts(document.getElementById("shipmentForm"));
   void loadSubmitRecent(currentView);
 }
 
@@ -1491,7 +1492,7 @@ function renderMiniShipments(shipments) {
                   <td>${escapeHtml(formatDate(row.created_at))}</td>
                   <td>${escapeHtml(row.store_order_no)}</td>
                   <td>${escapeHtml(row.recipient_name)}</td>
-                  <td class="items-cell">${renderItemLines(row.items)}</td>
+                  <td class="items-cell">${renderItemLines(row.items)}${receiptTrace(row)}</td>
                   <td><span class="status ${statusClass(row.status)}">${escapeHtml(row.status)}</span></td>
                   <td>${renderTrackingInfo(row)}</td>
                 </tr>
@@ -1622,6 +1623,28 @@ function bindSubmitItems() {
   });
 }
 
+let receiptAssets;
+async function mountReceipts(form) {
+  try {
+    if (!receiptAssets) {
+      const styles = new Promise((resolve, reject) => {
+        const css = document.createElement("link");
+        css.rel = "stylesheet";
+        css.href = "/static/receipts.css?v=1";
+        css.onload = resolve;
+        css.onerror = () => { css.remove(); reject(new Error("小票样式未加载")); };
+        document.head.append(css);
+      });
+      receiptAssets = Promise.all([styles, import("/static/receipts.js?v=1")]);
+    }
+    await receiptAssets;
+    if (form.isConnected && state.user?.receipt_scan) form.receipts = window.ReceiptEntry.mount(form);
+  } catch {
+    receiptAssets = null;
+    if (form.isConnected) toast("未能加载小票组件，可继续人工录单。");
+  }
+}
+
 function bindSubmit() {
   bindSubmitItems();
   document.getElementById("addItemBtn").addEventListener("click", () => {
@@ -1634,24 +1657,30 @@ function bindSubmit() {
     captureSubmitDraft();
     const submitButton = event.currentTarget.querySelector('button[type="submit"]');
     if (busyOperations.has(submitButton)) return;
+    const receipts = event.currentTarget.receipts;
+    if (receipts?.busy()) return;
+    const scanned = receipts ? receipts.selection() : null;
+    if (scanned === false) return;
     const form = new FormData(event.currentTarget);
     const payload = {
       store_id: form.get("store_id"),
       recipient_name: form.get("recipient_name"),
       phone: form.get("phone"),
       address: form.get("address"),
-      store_order_no: form.get("store_order_no"),
       remark: form.get("remark"),
-      items: validSubmitItems(),
+      ...(scanned ? { receipts: scanned } : { store_order_no: form.get("store_order_no"), items: validSubmitItems() }),
     };
     try {
-      await withButtonBusy(submitButton, "正在保存…", () => createWithConfirmation("shipment", payload));
+      receipts?.lock(true);
+      await withButtonBusy(submitButton, scanned ? "正在核对小票…" : "正在保存…", () => createWithConfirmation("shipment", payload));
       state.submitItems = [{ category: "", barcode: "", quantity: 1 }];
       state.submitDraft = { store_id: "", recipient_name: "", phone: "", address: "", store_order_no: "", remark: "" };
       toast("已同步到总部。");
       render();
     } catch (error) {
       errorToast(error);
+    } finally {
+      receipts?.lock(false);
     }
   });
 }
@@ -1785,11 +1814,23 @@ function renderStoreShipmentRemark(row) {
   `;
 }
 
+function receiptTrace(row) {
+  if (!row.receipt_count) return "";
+  const names = new Map((row.items || []).map(item => [item.product_barcode, item.product_name]));
+  return `<details class="re-trace"><summary>银豹 · ${Number(row.receipt_count)} 张小票</summary>
+    ${Object.entries(row.receipt_groups || {}).map(([sn, lines]) =>
+      `<div><code>${escapeHtml(sn)}</code>${lines.map(l =>
+        `<div>${escapeHtml(names.get(l.barcode) || l.barcode)} × ${Number(l.quantity)}</div>`).join("")}</div>`
+    ).join("")}</details>`;
+}
+
 function renderShipmentItemsWithEditButton(row) {
   return `
     ${row.items ? renderItemLines(row.items) : `<span class="muted">无商品</span>`}
     ${
-      row.status === "待处理" && bookingEditable(row)
+      row.receipt_count
+        ? receiptTrace(row)
+        : row.status === "待处理" && bookingEditable(row)
         ? `<button class="btn secondary small" data-edit-shipment-items="${row.id}" type="button" style="margin-top: 8px;">编辑商品</button>`
         : ""
     }

@@ -1,0 +1,57 @@
+.receipt-entry { margin-bottom:20px; min-width:0; --re-blue:#075fca; font-variant-numeric:tabular-nums; }
+.receipt-entry [hidden],.re-off,.re-summary[hidden] { display:none!important; }
+.receipt-entry button { cursor:pointer; touch-action:manipulation; }
+.receipt-entry button:disabled { opacity:.42; cursor:default; }
+.receipt-entry button:not(.btn) { font:inherit; font-weight:600; border:0; background:none; color:var(--re-blue); min-height:40px; padding:0 10px; }
+.re-tabs { display:flex; background:#eff0f4; border-radius:11px; padding:4px; gap:3px; }
+.re-tabs button:not(.btn) { flex:1; border-radius:8px; color:#595d64; font-size:15px; }
+.re-tabs button[aria-pressed=true] { color:#153e79; background:white; box-shadow:0 1px 4px #192f4a22; }
+.re-bar,.re-code,.re-head,.re-tools,.re-count,.re-feedback,.re-line,.re-tally { display:flex; align-items:center; min-width:0; }
+.re-bar { gap:10px; margin-top:16px; }
+.re-bar .btn { gap:7px; min-height:46px; background:#0965d5; font-size:15px; }
+.re-code { flex:1; position:relative; }
+.re-code .input { height:46px; min-width:0; width:100%; padding-right:62px; }
+.re-code button { position:absolute; right:3px; font-size:14px!important; }
+.re-feedback { color:#505b6f; margin:9px 0; font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
+.re-feedback span { flex:1; }
+.re-feedback.re-error { color:#a62a19; padding:6px 10px; background:#fff1ec; border-radius:8px; }
+.re-ticket { border:1px solid #dce2ec; border-radius:12px; margin:14px 0; overflow:hidden; background:white; }
+.re-head { gap:10px; background:#f0f6ff; padding:3px 6px 3px 14px; color:#164984; font-size:14px; }
+.re-head code { flex:1; font:13px ui-monospace,monospace; overflow-wrap:anywhere; }
+.re-head button:not(.btn) { color:#556071; font-size:13px; }
+.re-ticket details { padding:9px 14px; background:#fff8ed; color:#8c4a00; font-size:13px; overflow-wrap:anywhere; }
+.re-tools { padding:4px 4px 0 14px; font-size:13px; }
+.re-tools span { flex:1; color:#565f6b; }
+.re-line { justify-content:space-between; gap:10px; padding:12px 0; margin:0 14px; border-top:1px solid #edf0f4; font-size:15px; }
+.re-line b { overflow-wrap:anywhere; line-height:1.4; }
+.re-line small { display:block; margin-top:4px; color:#667080; line-height:1.5; font-size:12px; }
+.re-count { flex:none; background:#f2f6fc; border-radius:10px; }
+.re-count button:not(.btn) { width:44px; height:44px; padding:0; font-size:22px; }
+.re-count input { border:1px solid #d6e1f1; text-align:center; border-radius:7px; background:white; width:50px; height:40px; padding:0; font:600 17px system-ui; color:#182c47; }
+.re-less .re-count input { color:#9b5115; background:#fff9ec; border-color:#f2cb99; }
+.re-tally { padding:13px 14px; background:#edf7f3; color:#185943; border-radius:10px; gap:8px; flex-wrap:wrap; justify-content:space-between; font-size:14px; }
+.re-tally span { font-size:13px; }
+.re-camera { background:#101d31; position:relative; overflow:hidden; border-radius:12px; margin-top:12px; color:white; text-align:center; }
+.re-video { aspect-ratio:16/9; }
+.re-video video { width:100%; height:100%; object-fit:cover; display:block; }
+.re-finder { position:absolute; inset:19% 5% 36%; border:2px solid #a5fcde; box-shadow:0 0 0 50vw #0004; border-radius:10px; pointer-events:none; }
+.re-camera p { font-size:13px; margin:0; padding:7px; position:relative; }
+@media (max-width:650px) {
+  .re-bar { align-items:stretch; flex-direction:column; gap:8px; }
+  .re-code .input { font-size:16px; }
+  .re-head { padding-left:10px; gap:6px; }
+  .re-head code { font-size:12px; }
+  .re-line { margin:0 10px; gap:6px; }
+  .re-count input { width:40px; }
+  .re-tabs button:not(.btn),.re-tools button:not(.btn),.re-head button:not(.btn) { min-height:44px; }
+  #shipmentForm:has(.re-body:not([hidden])) .split-actions .primary { width:100%; min-height:50px; font-size:16px; }
+  .re-summary { display:none; }
+}
+.re-mobile { font-size:13px; overflow-wrap:anywhere; }
+.re-mobile summary { color:#0956a7; cursor:pointer; padding:10px 0; }
+.re-mobile { display:none; }
+@media (max-width:650px) {
+  .re-mobile:not([hidden]) { display:block; }
+  .re-mobile summary { padding:14px 2px; }
+  .re-code .input:not(:placeholder-shown) { letter-spacing:-.35px; }
+}

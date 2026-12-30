@@ -220,6 +220,12 @@ def shipment_state(conn, row):
         raise AppError("单据明细超过接口安全上限，请人工核对；游标未推进。", 413)
     result["items"] = [dict(item) for item in conn.execute("""SELECT product_barcode barcode,
         product_name name,quantity,item_kind FROM shipment_items WHERE shipment_id=? ORDER BY id LIMIT 501""", (row["id"],))]
+    # Optional read-only reconciliation data. Do not export printed ticket numbers
+    # or any customer / staff identifiers. Shipment items remain the sole pick list.
+    allocations = [dict(a) for a in conn.execute("""SELECT ticket_uid,product_uid,barcode,quantity
+        FROM receipt_allocations WHERE shipment_id=? ORDER BY ticket_uid,barcode""", (row["id"],))]
+    if allocations:
+        result["receipt_allocations"] = allocations
     if len(result["items"]) > 500:
         raise AppError("单据明细超过接口安全上限，请人工核对；游标未推进。", 413)
     return result

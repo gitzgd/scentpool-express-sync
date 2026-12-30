@@ -1,0 +1,328 @@
+"""Single-store, lookup-only PosPal pilot. Never log provider bodies or shopper data."""
+
+import hashlib
+import http.client
+import json
+import os
+import re
+import threading
+import time
+import uuid
+from collections import Counter, deque
+from contextlib import contextmanager
+from decimal import Decimal
+
+from database import AppError
+
+MAX_RECEIPTS = 8
+MAX_ROWS = 100
+FEE_NAMES = {"运费", "快递费", "邮费", "手串类目电镀换新维修费", "吊坠类电镀换新维修费"}
+_slots = threading.BoundedSemaphore(2)
+_recent = deque()
+_lock = threading.Lock()
+
+
+def migrate(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS receipt_allocations (
+        shipment_id INTEGER NOT NULL REFERENCES shipments(id) ON DELETE CASCADE,
+        account TEXT NOT NULL, ticket_uid TEXT NOT NULL, sn TEXT NOT NULL,
+        product_uid TEXT NOT NULL, barcode TEXT NOT NULL,
+        purchased INTEGER NOT NULL CHECK (purchased > 0),
+        refunded INTEGER NOT NULL CHECK (refunded >= 0),
+        quantity INTEGER NOT NULL CHECK (quantity > 0 AND quantity <= purchased - refunded),
+        PRIMARY KEY(shipment_id, account, ticket_uid, barcode))""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS idx_receipt_ticket
+        ON receipt_allocations(account,ticket_uid,barcode)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_receipt_sn ON receipt_allocations(sn,shipment_id)")
+
+
+def enabled(user):
+    store = os.getenv("SCENTPOOL_POSPAL_STORE_ID", "")
+    return (
+        user.get("role") == "staff"
+        and user.get("store_kind") == "store"
+        and store.isdigit()
+        and store == str(user.get("store_id"))
+        and all(os.getenv("SCENTPOOL_POSPAL_" + k, "").strip() for k in ("ACCOUNT", "APP_ID", "APP_KEY"))
+    )
+
+
+def _sn(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{21}", value):
+        raise AppError("请扫描小票底部完整的 21 位流水号。")
+    return value
+
+
+def _uid(value):
+    if type(value) not in (str, int) or not re.fullmatch(r"-?[0-9]{1,24}", str(value)):
+        raise AppError("银豹单据标识不完整，请联系总部核对。", 422)
+    return str(value)
+
+
+def _flag(value):
+    if value not in (0, 1, "0", "1"):
+        raise AppError("银豹单据状态不明，请稍后再查。", 422)
+    return bool(int(value))
+
+
+@contextmanager
+def _capacity():
+    # Never let the pilot occupy the whole HTTP pool during a provider outage.
+    if not _slots.acquire(blocking=False):
+        raise AppError("银豹正在查单，请稍后再试。", 429)
+    try:
+        yield
+    finally:
+        _slots.release()
+
+
+def _query(account, key, value, deadline):
+    with _lock:
+        now = time.monotonic()
+        while _recent and _recent[0] < now - 60:
+            _recent.popleft()
+        if len(_recent) >= 90:
+            raise AppError("查单过于频繁，请稍后重试。", 429)
+        _recent.append(now)
+    timeout = min(5, deadline - time.monotonic())
+    if timeout < 0.2:
+        raise AppError("查单超时，请保留当前小票重试。", 503)
+    app, secret = (os.environ["SCENTPOOL_POSPAL_" + k].strip() for k in ("APP_ID", "APP_KEY"))
+    rid, ts = str(uuid.uuid4()), str(int(time.time()))
+    # PosPal OpenAPI v3 mandates this signature for the exact request ID and timestamp.
+    signature = hashlib.md5(f"{app}|{rid}|{ts}|{secret}".encode(), usedforsecurity=False).hexdigest().upper()
+    headers = {
+        "Content-Type": "application/json;charset=UTF-8",
+        "X-App-Id": app,
+        "X-Request-Id": rid,
+        "X-Timestamp": ts,
+        "X-Sign": signature,
+    }
+    body = {
+        "account": account,
+        key: value,
+        "needTicketItems": True,
+        "needProductBarcode": True,
+        "needTicketRelations": True,
+        "limit": 2,
+    }
+    conn = http.client.HTTPSConnection("platform.pospal.cn", timeout=timeout)
+    try:
+        conn.request("POST", "/openapi/v3/ticket/increment-page", json.dumps(body).encode(), headers)
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError()
+        raw = response.read(1048577)
+        if len(raw) > 1048576:
+            raise ValueError()
+        result = json.loads(raw, parse_float=Decimal)
+        if str(result.get("status")).lower() != "success":
+            raise ValueError()
+        page = result["result"]
+        if not isinstance(page["list"], list) or page.get("hasMore") is not False:
+            raise ValueError()
+        return page["list"]
+    except (ValueError, OSError, http.client.HTTPException, AttributeError, TypeError, KeyError):
+        raise AppError("暂时无法读取银豹，请稍后重试或切换人工录单。", 503) from None
+    finally:
+        conn.close()
+
+
+def _items(ticket, refund=False):
+    rows = ticket.get("ticketItems")
+    if not isinstance(rows, list) or not rows or len(rows) > MAX_ROWS:
+        raise AppError("小票缺少明细或明细过多，请核对。", 422)
+    seen = set()
+    for row in rows:
+        line_id = _uid(row.get("id"))
+        if line_id in seen:
+            raise AppError("银豹返回了重复的商品行，请核对。", 422)
+        seen.add(line_id)
+        if str(row.get("name", "")).strip() in FEE_NAMES:
+            continue
+        amount = row.get("quantity")
+        if not re.fullmatch(r"-?[0-9]{1,6}(?:\.0+)?", str(amount)):
+            raise AppError("小票包含非整件商品，请人工核对。", 422)
+        qty = int(Decimal(str(amount)))
+        code = str(row.get("productBarcode") or "").strip()
+        if not code or len(code) > 100 or not qty or (not refund and qty < 0):
+            raise AppError("商品编码或数量不完整，请核对小票。", 422)
+        yield code, _uid(row.get("productUid")), abs(qty)
+
+
+def _read(account, sn, deadline):
+    results = _query(account, "sn", sn, deadline)
+    if not results:
+        raise AppError("暂未查到这张小票，请确认门店和流水号，或稍后重试。", 404, {"not_synced": True})
+    if len(results) != 1 or results[0].get("sn") != sn:
+        raise AppError("流水号未唯一匹配，不能自动录单。", 409)
+    sale = results[0]
+    uid = _uid(sale.get("uid"))
+    if _flag(sale.get("reversed")) or _flag(sale.get("refund")):
+        raise AppError("这是作废单或退货单，请扫有效销售小票。", 422)
+    lines = {}
+    for code, product, qty in _items(sale):
+        item = lines.setdefault(
+            code, {"barcode": code, "product_uid": product, "purchased": 0, "refunded": 0}
+        )
+        if item["product_uid"] != product:
+            raise AppError("同一个条码指向多个商品，请联系总部核对。", 422)
+        item["purchased"] += qty
+    refs = sale.get("refundTicketUids")
+    if refs is None:
+        refs = []
+    if not isinstance(refs, list) or len(refs) > 8 or len({_uid(r) for r in refs}) != len(refs):
+        raise AppError("退货记录需人工核对。", 422)
+    for ref in refs:
+        matches = _query(account, "uid", int(ref), deadline)
+        if len(matches) != 1:
+            raise AppError("未查到关联退货单，请稍后重试。", 422)
+        ret = matches[0]
+        if (
+            _uid(ret.get("uid")) != str(ref)
+            or _uid(ret.get("originalTicketUid")) != uid
+            or not _flag(ret.get("refund"))
+        ):
+            raise AppError("退货单与原销售单不符，请核对。", 422)
+        if _flag(ret.get("reversed")):
+            continue
+        for code, product, qty in _items(ret, refund=True):
+            if code not in lines or lines[code]["product_uid"] != product:
+                raise AppError("退货商品与原单不符，请核对。", 422)
+            lines[code]["refunded"] += qty
+    if not lines:
+        raise AppError("小票中没有可寄商品，运费等费用已排除。", 422)
+    return {"sn": sn, "uid": uid, "lines": list(lines.values())}
+
+
+def read_tickets(user, numbers):
+    if not enabled(user):
+        raise AppError("当前账号未开通扫码录单。", 403)
+    if not 1 <= len(numbers) <= MAX_RECEIPTS or len(set(map(_sn, numbers))) != len(numbers):
+        raise AppError("同张小票不能重复添加，一次最多合寄 8 张。")
+    account = os.environ["SCENTPOOL_POSPAL_ACCOUNT"].strip()
+    with _capacity():
+        deadline = time.monotonic() + 18
+        try:
+            tickets = [_read(account, number, deadline) for number in numbers]
+        except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError):
+            raise AppError("银豹小票数据不完整，请核对。", 422) from None
+    if len({t["uid"] for t in tickets}) != len(tickets):
+        raise AppError("同张销售单不能重复寄送。", 409)
+    return account, tickets
+
+
+def available(conn, store_id, account, ticket):
+    # Snapshot all existing reservations including parcels awaiting printing, across dates.
+    rows = conn.execute(
+        """SELECT a.*,s.store_id,s.business_id FROM receipt_allocations a
+        JOIN shipments s ON s.id=a.shipment_id
+        WHERE a.account=? AND (a.ticket_uid=? OR a.sn=?)""",
+        (account, ticket["uid"], ticket["sn"]),
+    ).fetchall()
+    if conn.execute(
+        "SELECT 1 FROM shipments WHERE store_id=? AND store_order_no=? LIMIT 1", (store_id, ticket["sn"])
+    ).fetchone():
+        raise AppError("已有使用该流水号的人工订单，请先核对原订单。", 409)
+    lines = {i["barcode"]: dict(i, allocated=0) for i in ticket["lines"]}
+    for row in rows:
+        item = lines.get(row["barcode"])
+        if (
+            row["store_id"] != store_id
+            or row["ticket_uid"] != ticket["uid"]
+            or row["sn"] != ticket["sn"]
+            or not item
+            or item["product_uid"] != row["product_uid"]
+        ):
+            raise AppError("小票与历史寄件不一致，请联系总部核对。", 409)
+        item["allocated"] += row["quantity"]
+    for code, item in lines.items():
+        match = conn.execute(
+            "SELECT name FROM products WHERE barcode=? AND status='启用'", (code,)
+        ).fetchone()
+        if not match:
+            raise AppError(f"收银码 {code} 未匹配到启用的快递商品，请联系总部核对。", 422)
+        remaining = item["purchased"] - item["refunded"] - item["allocated"]
+        if remaining < 0:
+            raise AppError("退货后已寄数量超过可寄数量，请联系总部核对。", 409)
+        item.update(name=match["name"], available=remaining)
+    return {
+        **ticket,
+        "lines": list(lines.values()),
+        "previous": list(dict.fromkeys(r["business_id"] for r in rows)),
+    }
+
+
+def lookup(db, user, payload):
+    if not isinstance(payload, dict) or set(payload) != {"sn"}:
+        raise AppError("请提供小票流水号。")
+    if not enabled(user):
+        raise AppError("当前账号未开通扫码录单。", 403)
+    with db.connect_readonly() as check:
+        if not check.execute(
+            "SELECT 1 FROM stores WHERE id=? AND active=1 AND kind='store'", (user["store_id"],)
+        ).fetchone():
+            raise AppError("门店已停用。", 403)
+    account, tickets = read_tickets(user, [payload["sn"]])
+    with db.connect_readonly() as conn:
+        return available(conn, user["store_id"], account, tickets[0])
+
+
+def prepare(user, receipts):
+    if not isinstance(receipts, list) or not all(isinstance(r, dict) for r in receipts):
+        raise AppError("请重新扫描小票。")
+    return read_tickets(user, [r.get("sn") for r in receipts])
+
+
+def allocate(conn, store_id, receipts, prepared):
+    """Recompute in the shipment's BEGIN IMMEDIATE, after the idempotency check."""
+    account, tickets = prepared
+    allocations, totals, identities = [], Counter(), {}
+    for request, ticket in zip(receipts, tickets):
+        fresh = available(conn, store_id, account, ticket)
+        selected = request.get("lines")
+        if (
+            request.get("uid") != fresh["uid"]
+            or not isinstance(selected, list)
+            or len(selected) != len(fresh["lines"])
+            or not all(isinstance(i, dict) for i in selected)
+        ):
+            raise AppError("小票明细已变化，请移除后重扫。", 409)
+        before = len(allocations)
+        for line, row in zip(selected, fresh["lines"]):
+            if any(
+                line.get(k) != row[k]
+                for k in ("barcode", "product_uid", "purchased", "refunded", "allocated")
+            ):
+                raise AppError("退货或已分配数量发生变化，请移除该票后重扫。", 409)
+            qty = line.get("quantity")
+            if type(qty) is not int or not 0 <= qty <= row["available"]:
+                raise AppError("本次邮寄数量超出可寄范围。")
+            if qty:
+                if identities.setdefault(row["barcode"], row["product_uid"]) != row["product_uid"]:
+                    raise AppError("不同小票的同码商品身份不一致，请核对。", 409)
+                allocations.append(
+                    (
+                        account,
+                        ticket["uid"],
+                        ticket["sn"],
+                        row["product_uid"],
+                        row["barcode"],
+                        row["purchased"],
+                        row["refunded"],
+                        qty,
+                    )
+                )
+                totals[row["barcode"]] += qty
+        if len(allocations) == before:
+            raise AppError("每张小票至少寄一件，不寄的小票请移除。")
+    return [{"barcode": k, "quantity": v} for k, v in totals.items()], allocations
+
+
+def record(conn, shipment_id, rows):
+    conn.executemany(
+        """INSERT INTO receipt_allocations
+        (shipment_id,account,ticket_uid,sn,product_uid,barcode,purchased,refunded,quantity)
+        VALUES (?,?,?,?,?,?,?,?,?)""",
+        [(shipment_id, *r) for r in rows],
+    )

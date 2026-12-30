@@ -96,6 +96,7 @@
   "events": {
     "method": "GET",
     "path": "/events?cursor=0&limit=100",
+    "optional_receipt_allocations": "For scanned shipments only, shipment.receipt_allocations contains ticket_uid and product_uid as strings, barcode and allocated quantity per receipt. Reconcile against the configured POS store only. Do not add quantities to items or post stock.",
     "response": {
       "schema_version": 1,
       "events": [

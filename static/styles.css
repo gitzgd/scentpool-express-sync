@@ -1865,3 +1865,9 @@ tr:last-child td {
   .inventory-plan { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .driver-dialog { padding: 18px; }
 }
+
+/* Read-only receipt breakdown in the existing shipment tables. */
+.re-trace { font-size:13px; overflow-wrap:anywhere; }
+.re-trace summary { color:#0956a7; cursor:pointer; padding:10px 0; }
+.re-trace>div { padding:7px 0; border-top:1px solid var(--line); }
+.re-trace code { font-size:12px; color:#5a6370; }
