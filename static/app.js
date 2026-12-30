@@ -2909,7 +2909,7 @@ async function showDriverHandoff(node) {
   dialog.className = "special-context-dialog driver-dialog";
   dialog.setAttribute("aria-labelledby", "driverTitle");
   dialog.innerHTML = `<form>
-    <h2 id="driverTitle">昆明店 · 货拉拉交接</h2>
+    <h2 id="driverTitle">翠湖店 · 货拉拉交接</h2>
     <p>${escapeHtml(task.internal_note)}<br><span class="mini muted">${escapeHtml(task.address)}</span></p>
     <details><summary>交接明细 · ${task.items.length} 款 · 数量 ${task.items.reduce((total,i)=>total+i.quantity,0)}</summary><ul>${task.items.map(i => `<li>${escapeHtml(i.name)} × ${i.quantity}</li>`).join("")}</ul></details>
     <label>货拉拉订单号<input class="input" name="number" maxlength="64" required autocomplete="off" autofocus></label>
@@ -2938,7 +2938,7 @@ async function showDriverHandoff(node) {
       // An old batch preview must not accidentally book the same shipment.
       beginLoad("batchPreview"); state.batchPreviewLoading = false;
       clearShipmentSelections();
-      toast("货拉拉交接已记录，等待昆明店收货。");
+      toast("货拉拉交接已记录，等待翠湖店收货。");
       render();
     } catch (error) {
       back.disabled = number.disabled = false;
@@ -2980,7 +2980,7 @@ async function renderAdmin({ refreshData = true } = {}) {
   const content = `
     ${pageHead(
       "发货后台",
-      "进销存打单默认昆明顺丰。昆明店补货也可改用货拉拉，交给司机时登记订单号。",
+      "进销存打单默认昆明顺丰。翠湖店补货也可改用货拉拉，交给司机时登记订单号。",
       `<div class="actions">
         ${renderTaskAlertTrigger()}
         <button class="btn primary" id="previewShippingBatch" type="button">批量打单</button>

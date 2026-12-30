@@ -200,6 +200,8 @@ def main():
                 row = conn.execute("SELECT * FROM shipments WHERE id=?", (sid,)).fetchone()
                 snapshot = shipment_state(conn, row)
                 assert [i["quantity"] for i in snapshot["receipt_allocations"]] == [2, 2]
+                assert {r['account_ref'] for r in snapshot['receipt_allocations']} == {pilot.account_ref('example-pilot')}
+                assert 'example-pilot' not in json.dumps(snapshot)
                 assert FIRST not in json.dumps(snapshot) and "address" not in snapshot
             assert scan(SECOND)["lines"][0]["available"] == 0
             partial = scan(FIRST)

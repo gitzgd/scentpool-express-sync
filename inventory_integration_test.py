@@ -162,7 +162,7 @@ class IntegrationTests(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError), self.db.connect() as conn:
             conn.execute("DELETE FROM inventory_handoffs")
 
-    def local_plan(self, code="kunming", owner="昆明店"):
+    def local_plan(self, code="kunming", owner="翠湖店"):
         shipping = sample_payload(str(uuid.uuid4()))
         shipping["owner"].update(name=owner, external_id=str(self.users["store"]["store_id"]))
         shipping["note"] = "WW-SYNTHETIC"

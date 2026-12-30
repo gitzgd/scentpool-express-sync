@@ -112,6 +112,13 @@ class ReceiptRoutes(unittest.TestCase):
                     },
                     {"demo-1", "demo-2"},
                 )
+                from inventory_integration import shipment_state
+                row = con.execute("SELECT * FROM shipments WHERE id=?", (ok["id"],)).fetchone()
+                out = shipment_state(con, row)["receipt_allocations"]
+                self.assertEqual({r["account_ref"] for r in out}, {first["source"],second["source"]})
+                self.assertEqual(len({r["ticket_uid"] for r in out}), 1)
+                self.assertNotIn("demo-", json.dumps(out))
+                self.assertTrue(all("sn" not in r and "account" not in r for r in out))
             source["demo-2"].add(FIRST)
             with self.assertRaises(AppError) as duplicate:
                 ticket(FIRST)

@@ -286,6 +286,11 @@ def _items(ticket, refund=False):
         yield code, _uid(row.get("productUid")), abs(qty)
 
 
+def account_ref(account):
+    """Stable scope of a business till. Unrelated to the credentials used to read it."""
+    return hashlib.sha256(account.encode("utf-8")).hexdigest()[:20]
+
+
 def _read(accounts, sn, deadline):
     # Check both tills in one physical store, even after a hit. A duplicate must not be guessed.
     hits = [
@@ -345,7 +350,7 @@ def _read(accounts, sn, deadline):
         raise AppError("小票中没有可寄商品，运费等费用已排除。", 422)
     ticket = {"sn": sn, "uid": uid, "lines": list(lines.values())}
     if len(accounts) > 1:
-        ticket["source"] = hashlib.sha256(account.encode()).hexdigest()[:20]
+        ticket["source"] = account_ref(account)
     return account, ticket
 
 
