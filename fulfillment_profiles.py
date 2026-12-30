@@ -7,8 +7,10 @@ chosen at submission, even if a profile or authorization is changed afterwards.
 import hashlib
 import json
 
-PROFILE_COMPANIES = {"kunming": "中通", "kunming_sf": "顺丰", "banna": "圆通"}
-PROFILE_NAMES = {"kunming": "昆明中台发货", "kunming_sf": "昆明中台顺丰", "banna": "版纳门店发货"}
+# Active configuration only. Historical snapshots retain their original IDs.
+PROFILE_COMPANIES = {"kunming": "中通", "kunming_sf": "顺丰"}
+PROFILE_NAMES = {"kunming": "昆明中台发货", "kunming_sf": "昆明中台顺丰"}
+RETIRED_MESSAGE = "版纳圆通已停用。新打单请选择昆明中通或昆明顺丰；旧单请先核对原面单结果，勿重复下单。"
 PUBLIC_FIELDS = ("id", "name", "express_company", "sender_name", "sender_mobile",
                  "sender_address", "sender_company", "tbNet", "exp_type",
                  "third_template_url", "third_custom_template_url", "pay_type", "monthly_account", "revision")
@@ -48,7 +50,11 @@ def migrate(conn):
 def profiles(conn):
     result = []
     for row in conn.execute("SELECT * FROM fulfillment_profiles ORDER BY id"):
+        if row["id"] not in PROFILE_COMPANIES:
+            continue
         data = json.loads(row["config_json"])
+        if data.get("express_company") != PROFILE_COMPANIES[row["id"]]:
+            continue
         data.update(id=row["id"], revision=row["revision"])
         result.append(data)
     return result
@@ -65,6 +71,8 @@ def account_hash(settings):
 def selected(conn, settings, profile_id=None, *, allow_unselected=False):
     from database import AppError
     target = profile_id
+    if target == "banna":
+        raise AppError(RETIRED_MESSAGE, 409)
     if not target:
         if allow_unselected:
             return None
@@ -126,8 +134,10 @@ def branch_balance_warning(profile, option):
 def save(conn, settings, payload):
     from database import AppError, re_phone_ok
     profile_id = str(payload.get("id") or "")
+    if profile_id == "banna":
+        raise AppError(RETIRED_MESSAGE, 409)
     if profile_id not in PROFILE_COMPANIES:
-        raise AppError("请选择昆明中台或版纳门店方案。")
+        raise AppError("请选择昆明中通或昆明顺丰方案。")
     if payload.get("make_default"):
         raise AppError("发货方案不再设置默认值，请在每次打单时手动选择。", 409)
     if not settings.get("partner_authorized"):

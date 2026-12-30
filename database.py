@@ -3724,6 +3724,13 @@ class Database:
         settings["partner_authorized"] = bool(settings.get("partner_id") and settings.get("partner_key"))
         settings["fulfillment_profiles"] = profile_list
         if public:
+            # Retain private legacy settings for old labels, not for configuration.
+            settings["carrier_settings"].pop("圆通", None)
+            settings["branch_options"] = [b for b in settings["branch_options"] if b.get("company") != "圆通"]
+            settings.pop("carrier_settings_json", None)
+            settings.pop("branch_options_json", None)
+            if settings.get("default_company") == "圆通":
+                settings["default_company"] = ""
             settings["partner_id_masked"] = self._mask_value(settings.get("partner_id"))
             settings["partner_key_masked"] = self._mask_value(settings.get("partner_key"))
             for key in ("partner_id", "partner_key", "partner_secret"):
@@ -3744,7 +3751,7 @@ class Database:
         sender_mobile = str(payload.get("sender_mobile") or "").strip()
         sender_address = str(payload.get("sender_address") or "").strip()
         sender_company = str(payload.get("sender_company") or "万物香铺").strip()
-        default_company = str(payload.get("default_company") or DEFAULT_EXPRESS_COMPANY).strip()
+        default_company = str(payload.get("default_company") or "").strip()
         cargo_name = str(payload.get("cargo_name") or "香氛商品").strip()
         pay_type = str(payload.get("pay_type") or "MONTHLY").strip()
         print_mode = str(payload.get("print_mode") or "PDF").strip().upper()
@@ -3759,7 +3766,10 @@ class Database:
             raise AppError("请输入有效的总部寄件联系电话。")
         if not sender_address:
             raise AppError("请输入总部完整寄件地址。")
-        if default_company not in EXPRESS_COMPANIES:
+        if default_company == "圆通" or "圆通" in carrier_settings:
+            from fulfillment_profiles import RETIRED_MESSAGE
+            raise AppError(RETIRED_MESSAGE, 409)
+        if default_company and default_company not in EXPRESS_COMPANIES:
             raise AppError("请选择有效的默认快递公司。")
         if not cargo_name:
             raise AppError("请输入物品名称。")
@@ -3773,6 +3783,8 @@ class Database:
             raise AppError("面单纸宽度和高度必须是正整数。")
         normalized_carriers: Dict[str, Dict[str, str]] = {}
         for company in EXPRESS_COMPANIES:
+            if company == "圆通":
+                continue
             value = carrier_settings.get(company) if isinstance(carrier_settings.get(company), dict) else {}
             template_url = str(
                 value.get("thirdTemplateURL") or DEFAULT_CAINIAO_TEMPLATE_URLS.get(company, "")
@@ -3795,6 +3807,12 @@ class Database:
             from fulfillment_profiles import guard_legacy_jobs
             conn.execute("BEGIN IMMEDIATE")
             guard_legacy_jobs(conn)
+            old = conn.execute("SELECT default_company,carrier_settings_json FROM shipping_settings WHERE id=1").fetchone()
+            if old:
+                default_company = default_company or old["default_company"]
+                saved = json.loads(old["carrier_settings_json"] or "{}")
+                if "圆通" in saved:
+                    normalized_carriers["圆通"] = saved["圆通"]
             conn.execute(
                 """
                 INSERT INTO shipping_settings (
@@ -3931,6 +3949,8 @@ class Database:
             guard_legacy_jobs(conn)
             carriers = self.get_shipping_settings(connection=conn).get("carrier_settings", {})
             for company in EXPRESS_COMPANIES:
+                if company == "圆通":
+                    continue
                 company_options = [o for o in options if o["company"] == company]
                 current = carriers.get(company) if isinstance(carriers.get(company), dict) else {}
                 if company_options and not current.get("tbNet"):
@@ -3974,6 +3994,9 @@ class Database:
             WHERE shipment_id=? AND request_id=? ORDER BY id DESC LIMIT 1""",
             (shipment["id"], shipment["booking_request_id"])).fetchone()
         old = json.loads(previous["settings_snapshot_json"] or "{}") if previous else {}
+        if old.get("profile_id") == "banna":
+            from fulfillment_profiles import RETIRED_MESSAGE
+            return RETIRED_MESSAGE
         if not old:
             return "历史取号任务缺少原配置，请先核对供应商结果，不能直接重新下单"
         if encoded(old) != encoded(snapshot(settings, company, profile)):
@@ -4528,6 +4551,9 @@ class Database:
                 raise AppError("原批次订单已变化或已进入其他批次，不能再次提交。",409)
             if row["settings_snapshot_json"] == '{}':
                 raise AppError("历史失败任务缺少原寄件配置快照，请先核对供应商结果，不能直接重试。",409)
+            if json.loads(row["settings_snapshot_json"]).get("profile_id") == "banna":
+                from fulfillment_profiles import RETIRED_MESSAGE
+                raise AppError(RETIRED_MESSAGE, 409)
         conn.execute("UPDATE shipping_batch_items SET status='排队中',error='',updated_at=? WHERE batch_id=? AND status='失败'", (now,batch_id))
         for row in failed:
             conn.execute(

@@ -126,11 +126,10 @@ class IntegrationTests(unittest.TestCase):
         self.error(409, lambda: self.db.update_shipment_items(sid, admin, payload))
         self.error(409, lambda: api.confirm_physical(self.db, sid, admin, self.db.get_shipment(sid,admin)["label_version"]))
         selected = [{"id":x["id"]} for x in (restock,channel,ordinary)]
-        preview = self.db.preview_shipping_batch(admin, {}, profile_id="banna")
-        self.assertEqual(preview["excluded_count"], 2)
+        self.error(409, lambda: self.db.preview_shipping_batch(admin, {}, profile_id="banna"))
+        preview = self.db.preview_shipping_batch(admin, {}, profile_id="kunming")
         self.error(409, lambda: self.db.create_shipping_batch(admin, selected, {}, profile_id="banna",
             preview_fingerprint=preview["preview_fingerprint"]))
-        preview = self.db.preview_shipping_batch(admin, {}, profile_id="kunming")
         self.assertEqual(preview["eligible_count"], 3)
         self.assertEqual(preview["type_counts"]["inventory_channel"], 1)
         self.db.create_shipping_batch(admin, selected, {}, profile_id="kunming", preview_fingerprint=preview["preview_fingerprint"])
