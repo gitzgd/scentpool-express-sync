@@ -79,7 +79,7 @@ def run(tmp):
             page.fill("#address", "模拟商品验收地址" * 10)
             page.fill("#remark", "模拟备注" * 12)
             if username == "demo-other":
-                assert not page.locator(".re-tabs").count()
+                assert not page.locator(".receipt-entry").count()
                 response = page.request.post(base + "/api/receipts/lookup", data={"sn": FIRST})
                 assert response.status == 403
                 page.fill("#store_order_no", "ORD-" + "8" * 70)
@@ -93,8 +93,8 @@ def run(tmp):
                 print("Other store: manual submit PASS")
                 page.close()
                 continue
-            page.fill("#store_order_no", "order-kept")
-            page.click("[data-mode=scan]")
+            page.wait_for_selector(".re-code input")
+            assert not page.locator("[data-mode]").count()
             assert page.is_hidden("#store_order_no")
             inp = page.locator(".re-code input")
 
@@ -133,9 +133,9 @@ def run(tmp):
             count = len(calls)
             scan(FIRST)
             assert len(calls) == count and page.locator("[data-line] input").first.input_value() == "4"
-            page.click("[data-mode=manual]")
-            assert page.input_value("#store_order_no") == "order-kept"
-            page.click("[data-mode=scan]")
+            assert page.input_value("#recipient_name")=="合成收件人长姓名始终可见"
+            page.check('.re-extras input[value="spray"]')
+            expect(page.locator(".re-extra-summary")).to_contain_text("喷雾小样")
             scan(SECOND)
             wait_count(2)
             expect(page.locator(".re-tally")).to_contain_text("合寄 8 件")
@@ -164,13 +164,16 @@ def run(tmp):
             assert resp.value.status == 201, resp.value.text()[:140]
             parcel = resp.value.json()["shipment"]
             assert parcel["receipt_count"] == 2 and sorted(i["quantity"] for i in parcel["items"]) == [2, 6]
-            page.wait_for_selector(".re-body", state="hidden")
+            assert parcel["remark"].startswith("附加：喷雾小样\n") and "模拟备注" in parcel["remark"]
+            page.wait_for_selector(".re-ticket", state="detached")
+            expect(page.locator(".re-code input")).to_have_value("")
+            assert not page.locator(".re-extras input:checked").count()
             page.locator("#submitRecent .re-trace summary").first.click()
             expect(page.locator("#submitRecent .re-trace").first).to_contain_text(FIRST)
             expect(page.locator("#submitRecent .re-trace").first).to_contain_text(SECOND)
             print(
                 width,
-                "PASS merge, quantity, retry, duplicate, manual toggle, actual HTTP submit and UI reset",
+                "PASS merge, quantity, retry, duplicate, sample note, actual HTTP submit and UI reset",
             )
             db.delete_shipment(parcel["id"], users["store"])
             page.close()

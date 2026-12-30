@@ -3,15 +3,7 @@
 .receipt-entry button { cursor:pointer; touch-action:manipulation; }
 .receipt-entry button:disabled { opacity:.42; cursor:default; }
 .receipt-entry button:not(.btn) { font:inherit; font-weight:600; border:0; background:none; color:var(--re-blue); min-height:40px; padding:0 10px; }
-.re-tabs { display:flex; background:#eff0f4; border-radius:11px; padding:4px; gap:3px; }
-.re-tabs button:not(.btn) { flex:1; border-radius:8px; color:#595d64; font-size:15px; }
-.re-tabs button[aria-pressed=true] { color:#153e79; background:white; box-shadow:0 1px 4px #192f4a22; }
-.re-bar,.re-code,.re-head,.re-tools,.re-count,.re-feedback,.re-line,.re-tally { display:flex; align-items:center; min-width:0; }
-.re-bar { gap:10px; margin-top:16px; }
-.re-bar .btn { gap:7px; min-height:46px; background:#0965d5; font-size:15px; }
-.re-code { flex:1; position:relative; }
-.re-code .input { height:46px; min-width:0; width:100%; padding-right:62px; }
-.re-code button { position:absolute; right:3px; font-size:14px!important; }
+.re-code,.re-head,.re-tools,.re-count,.re-feedback,.re-line,.re-tally { display:flex; align-items:center; min-width:0; }
 .re-feedback { color:#505b6f; margin:9px 0; font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
 .re-feedback span { flex:1; }
 .re-feedback.re-error { color:#a62a19; padding:6px 10px; background:#fff1ec; border-radius:8px; }
@@ -37,13 +29,10 @@
 .re-finder { position:absolute; inset:19% 5% 36%; border:2px solid #a5fcde; box-shadow:0 0 0 50vw #0004; border-radius:10px; pointer-events:none; }
 .re-camera p { font-size:13px; margin:0; padding:7px; position:relative; }
 @media (max-width:650px) {
-  .re-bar { align-items:stretch; flex-direction:column; gap:8px; }
-  .re-code .input { font-size:16px; }
   .re-head { padding-left:10px; gap:6px; }
   .re-head code { font-size:12px; }
   .re-line { margin:0 10px; gap:6px; }
   .re-count input { width:40px; }
-  .re-tabs button:not(.btn),.re-tools button:not(.btn),.re-head button:not(.btn) { min-height:44px; }
   #shipmentForm:has(.re-body:not([hidden])) .split-actions .primary { width:100%; min-height:50px; font-size:16px; }
   .re-summary { display:none; }
 }
@@ -56,35 +45,43 @@
   .re-code .input:not(:placeholder-shown) { letter-spacing:-.35px; }
 }
 
-.re-photo-tools{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:10px;margin-top:14px}
-.re-photo-tools button{display:flex;align-items:center;gap:7px;justify-content:center;min-height:52px!important;font-size:16px!important;border-radius:12px}
-.re-photo-tools .btn.primary[data-action=photo]{background:#075fca}
-.re-photo-tools button:not(.btn),.re-photo-tools .btn.primary[data-action=camera]{background:#eaf3ff;color:#0856ab;border:1px solid #d1e4fc}
-.re-has-photo .re-bar{margin-top:10px}
-.re-verify{font-size:13px;line-height:1.45;color:#096648}
-.re-verify:empty{display:none}
-.re-verify.bad{color:#ac3219}
-#shipmentForm input[aria-invalid=true]{border-color:#bd381f;box-shadow:0 0 0 2px #ffeee6}
-.re-feedback span{overflow-wrap:anywhere}
-.receipt-lens{width:min(94vw,530px);border:0;padding:18px;background:#fff;color:#142844;border-radius:20px;max-height:96dvh}
-.receipt-lens::backdrop{background:#071321c9}
-.receipt-lens header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:18px}
-.receipt-lens button{font:inherit;min-height:44px;border:none;background:transparent;color:#095abd;cursor:pointer}
-.lens-preview{position:relative;border-radius:12px;overflow:hidden;background:#0c1421}
-.lens-preview video{width:100%;display:block;height:min(52dvh,520px);object-fit:contain}
-.lens-guide{border:2px solid #8effc6;position:absolute;inset:39% 4%;border-radius:7px;box-shadow:0 0 0 100vmax #0918294d;pointer-events:none}
-.receipt-lens .lens-shot{width:100%;background:#075fca;color:white;min-height:54px;font-size:18px;border-radius:12px;font-weight:650}
+.re-code{gap:9px}
+.re-code .input{width:0;flex:1;min-width:0;height:50px;letter-spacing:.2px;font-size:16px;font-variant-numeric:tabular-nums;padding:0 12px}
+.re-code button.btn{min-width:78px;font-size:16px;min-height:50px;background:#075fca}
+.re-code .input[aria-invalid=true]{border-color:#c24831;background:#fff8f7}
+.re-photo-tools{display:flex;gap:8px;margin-top:10px}
+.re-photo-tools button.btn{flex:0 0 auto;min-height:48px;font-size:15px;background:#eef5ff;color:#0956ad;border:1px solid #d6e7fd;padding:0 16px;gap:7px}
+.re-photo-tools [data-action=photo].btn,.receipt-entry:not(.re-has-photo) .re-photo-tools button.btn{flex:1;font-size:16px;font-weight:650}
+.re-photo-tools [data-action=photo].btn{background:#075fca;color:white;border-color:#075fca}
+.re-feedback:not(.re-error):has(span:empty):has(button[hidden]){display:none}
+.re-recipient{border-top:1px solid #e5e9f1;padding-top:16px;margin:0 0 12px;display:flex;align-items:center;justify-content:space-between}
+.re-recipient h2{margin:0;font-size:18px}
+.re-recipient .trial-fill{margin:0}
+.re-extras{border:0;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:10px;grid-column:1/-1;min-width:0}
+.re-extras legend{font-size:14px;font-weight:650;margin-bottom:8px;padding:0}
+.re-extras legend span{color:#737d89;font-size:12px;margin-left:8px;font-weight:400}
+.re-extras label{display:flex;align-items:center;gap:8px;border:1px solid #dce1ea;border-radius:10px;min-height:44px;background:white;font-size:14px;padding:0 14px;cursor:pointer;margin:0}
+.re-extras input{width:18px;height:18px;accent-color:#075fca;margin:0}
+.re-extras label:has(:checked){border-color:#7fb6fb;background:#ecf5ff;color:#0856ab}
+.re-extra-summary{color:#185943;background:#eff9f5;padding:12px;border-radius:10px;font-size:14px}
+.receipt-lens{box-sizing:border-box;border:none;background:#101317;color:white;padding:18px;width:min(96vw,630px);border-radius:20px;max-height:98dvh}
+.receipt-lens[open]{display:flex;align-items:stretch;flex-direction:column;gap:12px}
+.receipt-lens::backdrop{background:#080b10e8}
+.receipt-lens header{display:flex;align-items:center;justify-content:space-between;font-size:18px}
+.receipt-lens button{font:inherit;min-height:44px;border:0;background:transparent;color:white;cursor:pointer}
+.lens-preview{min-height:0;flex:1 1 auto;display:grid;place-items:center;background:#080a0e;overflow:hidden;border-radius:12px}
+.lens-preview video{width:100%;display:block;height:min(60dvh,640px);object-fit:contain}
+.receipt-lens .lens-shot{align-self:center;width:min(100%,400px);background:white;color:#0d223d;min-height:58px;font-size:18px;font-weight:650;border-radius:32px}
 .receipt-lens .lens-shot:disabled{opacity:.5}
-.lens-tip,.receipt-lens small{display:block;text-align:center;font-size:15px;margin:12px 0}
-.receipt-lens small{color:#637085;font-size:12px;margin-bottom:2px}
-
-.re-has-photo .re-code input{font-variant-numeric:tabular-nums}
-.re-code input[aria-invalid=true]{border-color:#c24831;background:#fff8f7}
+.lens-tip,.receipt-lens small{display:block;text-align:center;font-size:15px}
+.receipt-lens small{color:#c9d0da;font-size:12px}
 @media(max-width:650px){
-  .re-has-photo .re-photo-tools{grid-template-columns:1.25fr 1fr 1fr;gap:6px}
-  .re-has-photo .re-photo-tools button{font-size:14px!important;padding:4px;min-width:0;gap:4px}
-  .re-has-photo .re-code input{font-size:16px}
+  .re-photo-tools button.btn{padding:0 12px;font-size:14px}
+  .re-code button.btn{min-width:68px;padding:0 11px}
+  .re-code .input{padding:0 8px}
+  .re-extras label{padding:0 10px}
+  dialog.receipt-lens{margin:0;width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0;padding:max(10px,env(safe-area-inset-top)) 14px max(20px,env(safe-area-inset-bottom))}
+  .lens-preview video{height:100%;max-height:calc(100dvh - 230px);min-height:0}
 }
-@media(max-width:365px){
-  .re-has-photo .re-photo-tools [data-action=camera] svg{display:none}
-}
+@media(max-width:359px){.re-photo-tools button.btn{padding:0 7px}.re-code .input:not(:placeholder-shown){letter-spacing:-.9px}}
+@media(max-height:460px){.receipt-lens[open]{display:grid;grid-template-columns:minmax(0,1fr) 145px;grid-template-rows:1fr 1fr 1fr;gap:8px}.lens-preview{grid-area:1/1/4/2}.lens-preview video{max-height:82dvh}.receipt-lens small{display:none}}

@@ -1475,7 +1475,11 @@ async function renderSubmit() {
   document.getElementById("app").innerHTML = shell(content);
   bindCommon();
   bindSubmit();
-  if (state.user.receipt_scan) void mountReceipts(document.getElementById("shipmentForm"));
+  if (state.user.receipt_scan) {
+    const form=document.getElementById("shipmentForm");
+    form.closest(".grid-2").style.visibility="hidden";
+    void mountReceipts(form);
+  }
   void loadSubmitRecent(currentView);
 }
 
@@ -1631,18 +1635,28 @@ async function mountReceipts(form) {
       const styles = new Promise((resolve, reject) => {
         const css = document.createElement("link");
         css.rel = "stylesheet";
-        css.href = "/static/receipts.css?v=photo2";
+        css.href = "/static/receipts.css?v=entry3";
         css.onload = resolve;
         css.onerror = () => { css.remove(); reject(new Error("小票样式未加载")); };
         document.head.append(css);
       });
-      receiptAssets = Promise.all([styles, import("/static/receipts.js?v=photo2")]);
+      receiptAssets = Promise.all([styles, import("/static/receipts.js?v=entry3")]);
     }
     await receiptAssets;
     if (form.isConnected && state.user?.receipt_scan) form.receipts = window.ReceiptEntry.mount(form, Boolean(state.user.receipt_photo));
   } catch {
     receiptAssets = null;
-    if (form.isConnected) toast("未能加载小票组件，可继续人工录单。");
+    if (form.isConnected) {
+      form.replaceChildren();
+      const retry = document.createElement("button");
+      retry.type="button";
+      retry.className="btn secondary";
+      retry.textContent="查单页面未加载，点此重试";
+      retry.onclick=()=>render();
+      form.append(retry);
+    }
+  } finally {
+    if(form.isConnected)form.closest(".grid-2").style.visibility="";
   }
 }
 
@@ -1660,12 +1674,7 @@ function bindSubmit() {
     if (busyOperations.has(submitButton)) return;
     const submitForm=event.currentTarget;
     const receipts = submitForm.receipts;
-    if (receipts?.busy()) return;
-    if (receipts && !(await receipts.verifyTyped())) {
-      document.getElementById("store_order_no")?.focus();
-      return;
-    }
-    if (!submitButton.isConnected || receipts?.busy() || busyOperations.has(submitButton)) return;
+    if ((state.user.receipt_scan && !receipts) || receipts?.busy()) return;
     const scanned = receipts ? receipts.selection() : null;
     if (scanned === false) return;
     const form = new FormData(submitForm);
@@ -1675,7 +1684,7 @@ function bindSubmit() {
       phone: form.get("phone"),
       address: form.get("address"),
       remark: form.get("remark"),
-      ...(scanned ? { receipts: scanned } : { store_order_no: form.get("store_order_no"), items: validSubmitItems() }),
+      ...(scanned ? { receipts: scanned, extras:receipts.extrasSelected() } : { store_order_no: form.get("store_order_no"), items: validSubmitItems() }),
     };
     try {
       receipts?.lock(true);

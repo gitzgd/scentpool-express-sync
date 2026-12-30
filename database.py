@@ -3119,6 +3119,12 @@ class Database:
             raise AppError("提交标识无效，请刷新新建页面后重试。")
         import pospal_receipts
         scanned = "receipts" in payload
+        if "extras" in payload:
+            if not scanned:
+                raise AppError("附加小样需要关联小票。")
+            note=pospal_receipts.extra_note(payload)
+            if note:
+                remark="\n".join(filter(None,(note,remark)))
         if scanned:
             if not pospal_receipts.enabled(user) or shipment_type != "standard":
                 raise AppError("当前账号或发货类型不支持小票录单。", 403)
@@ -3636,7 +3642,7 @@ class Database:
             if column not in excluded
         )
         sql = f"""SELECT {selected_columns}, stores.kind AS store_kind,
-            (SELECT COUNT(DISTINCT a.ticket_uid) FROM receipt_allocations a WHERE a.shipment_id=shipments.id) AS receipt_count,
+            (SELECT COUNT(DISTINCT a.sn) FROM receipt_allocations a WHERE a.shipment_id=shipments.id) AS receipt_count,
             EXISTS(SELECT 1 FROM tracking_jobs tj WHERE tj.kind='shipment' AND tj.record_id=shipments.id
                 AND tj.revision=shipments.tracking_revision AND tj.state IN ('queued','running')) AS tracking_queued,
             original.business_id AS original_business_id, original.store_order_no AS original_store_order_no,

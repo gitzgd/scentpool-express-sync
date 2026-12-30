@@ -7,30 +7,22 @@ window.ReceiptEntry = (() => {
     const submit = form.querySelector('[type="submit"]');
     const hint = form.querySelector(".split-actions .mini");
     const sidebar = form.closest(".grid-2").querySelector("aside");
-    const manual = [manualItems, orderNo.closest(".field"), form.querySelector("#addItemBtn").parentNode, hint, sidebar];
+    // Remove free-form product rows once the authorized receipt view is mounted.
+    [manualItems, orderNo.closest(".field"), form.querySelector("#addItemBtn").parentNode, hint].forEach(el=>el.remove());
     const root = document.createElement("section");
     root.className = "receipt-entry";
     root.innerHTML = `
-      <div class="re-tabs" aria-label="录单方式">
-        <button type="button" data-mode="manual">人工录单</button>
-        <button type="button" data-mode="scan">${photoEnabled?"小票录单":"扫码录单"}</button>
-      </div>
-      <div class="re-body" hidden>
-        ${photoEnabled?`<div class="re-photo-tools">
-          <button class="btn primary" type="button" data-action="photo"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h3l2-3h6l2 3h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></svg><span>拍小票</span></button>
-          <button type="button" data-action="album">从相册选</button>
-          <input type="file" hidden accept="image/*" aria-label="选择小票照片">
-        </div>`:""}
-        <div class="re-bar">
-          <button class="btn primary" type="button" data-action="camera">
-            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" stroke="currentColor" stroke-width="1.8" fill="none">
-              <path d="M3 8V3h5m8 0h5v5m0 8v5h-5M8 21H3v-5M7 7v10m4-10v10m3-10v10m3-10v10"/>
-            </svg><span>${photoEnabled?"扫条码":"扫小票"}</span>
-          </button>
-          <div class="re-code">
-            <input class="input" aria-label="银豹小票流水号" placeholder="输入 21 位单据号" inputmode="numeric" autocomplete="off" enterkeyhint="search">
-            <button type="button" data-action="find">查单</button>
-          </div>
+      <div class="re-body">
+        <div class="re-code">
+          <input class="input" aria-label="银豹单据号" placeholder="输入 21 位单据号" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="search" spellcheck="false">
+          <button type="button" class="btn primary" data-action="find">查询</button>
+        </div>
+        <div class="re-photo-tools">
+          ${photoEnabled?`<button class="btn primary" type="button" data-action="photo">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M4 6h3l2-3h6l2 3h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></svg><span>拍小票</span></button>
+            <button class="btn secondary" type="button" data-action="album">相册</button>
+            <input type="file" hidden accept="image/*" aria-label="选择小票照片">`:""}
+          <button class="btn secondary" type="button" data-action="camera"><span>扫条码</span></button>
         </div>
         <div class="re-camera" hidden>
           <div class="re-video"></div><div class="re-finder"></div>
@@ -47,48 +39,29 @@ window.ReceiptEntry = (() => {
     form.prepend(root);
     const $ = sel => root.querySelector(sel);
     const input = $(".re-code input"), camera = $(".re-camera");
-    if (photoEnabled) $(".re-photo-tools").append($('[data-action="camera"]'));
-    const summary = document.createElement("aside");
-    summary.className = "panel panel-pad re-summary";
-    sidebar.after(summary);
-    let scans = [], scanning = false, pending = false, locked = false, closeCamera, serial = 0;
+    const summary = sidebar;
+    summary.classList.add("re-summary");
+    const receiver = document.createElement("div");
+    receiver.className="re-recipient";
+    receiver.innerHTML="<h2>收件信息</h2>";
+    root.after(receiver);
+    const fill=form.querySelector("[data-recipient-action]");
+    if(fill)receiver.append(fill);
+    const extras = document.createElement("fieldset");
+    extras.className = "re-extras";
+    extras.innerHTML = `<legend>附加<span>选填</span></legend>
+      <label><input type="checkbox" value="spray">喷雾小样</label>
+      <label><input type="checkbox" value="incense">线香小样</label>`;
+    const remark=form.querySelector("#remark");
+    remark.closest(".field").before(extras);
+    remark.placeholder="其他赠品或寄送要求（选填）";
+    const extraLabels={spray:"喷雾小样",incense:"线香小样"};
+    const extrasSelected=()=>Array.from(extras.querySelectorAll(":checked"),e=>e.value);
+    extras.addEventListener("change",()=>totals());
+    let scans = [], pending = false, locked = false, closeCamera, serial = 0;
     let unresolved = false, processingPhoto = false, stopPhoto;
     root.classList.toggle("re-has-photo",photoEnabled);
-    const manualFeedback=document.createElement("small");
-    manualFeedback.className="re-verify";
-    manualFeedback.setAttribute("aria-live","polite");
-    orderNo.after(manualFeedback);
-    let verified="", checking=null, checkId=0;
-    function needsCheck() { return /^([0-9]{16,}|20[0-9 -]{14,}|20[0-9]{6}[0-9A-Za-z -]{10,})$/.test(orderNo.value.trim()); }
-    function verification(text,invalid=false) {
-      manualFeedback.textContent=text;
-      manualFeedback.classList.toggle("bad",invalid);
-      orderNo.setAttribute("aria-invalid",String(invalid));
-    }
-    async function verifyTyped() {
-      if(scanning||!needsCheck()||verified===orderNo.value.trim())return true;
-      const sn=orderNo.value.trim(), turn=checkId;
-      if(!/^[0-9]{21}$/.test(sn)){
-        verification("单据号应为 21 位数字，请修改后重查。",true);
-        return false;
-      }
-      if(checking)return checking;
-      verification("正在核对销售单据号…");
-      checking=(async()=>{
-        try{
-          await api("/api/receipts/verify",{method:"POST",body:JSON.stringify({sn})});
-          if(turn!==checkId||sn!==orderNo.value.trim()||scanning)return false;
-          verified=sn;verification("银豹已确认该销售单据");return true;
-        }catch(e){
-          if(turn===checkId)verification(e.message,true);
-          return false;
-        }finally{if(turn===checkId)checking=null;}
-      })();
-      return checking;
-    }
-    orderNo.addEventListener("input",()=>{checkId++;checking=null;verified="";verification("");});
-    orderNo.addEventListener("blur",verifyTyped);
-    function validRun(run){return run===serial && scanning && form.isConnected;}
+    function validRun(run){return run===serial && form.isConnected;}
     async function readPhoto(getShot,run){
       if(!validRun(run))return;
       processingPhoto=true;
@@ -113,9 +86,9 @@ window.ReceiptEntry = (() => {
     const album=$('input[type="file"]');
     if(album)album.onchange=()=>{
       const file=album.files[0];album.value="";
-      if(!file||locked||!scanning||pending)return;
+      if(!file||locked||pending)return;
       stop();
-      readPhoto(async()=>{const {photoFile}=await import("./receipt-photo.js?v=1");return photoFile(file);},++serial);
+      readPhoto(async()=>{const {photoFile}=await import("./receipt-photo.js?v=2");return photoFile(file);},++serial);
     };
     function message(text, bad = false) {
       $(".re-feedback span").textContent = text;
@@ -136,12 +109,14 @@ window.ReceiptEntry = (() => {
       summary.innerHTML = `<div class="section-title"><h2>合寄明细</h2><span class="count-pill">${items.size} 款 · ${count} 件</span></div>
         ${count ? `<ul class="summary-list">${Array.from(items.values(), row =>
           `<li><strong>${escapeHtml(row.name)}</strong><span class="count-pill">× ${row.quantity}</span></li>`).join("")}</ul>` :
-          '<p class="muted">扫入小票后，同款商品自动合并。</p>'}`;
+          '<p class="muted">查询小票后，在这里核对商品和数量。</p>'}`;
+      const names = extrasSelected().map(k=>extraLabels[k]);
+      if(names.length)summary.insertAdjacentHTML("beforeend",`<p class="re-extra-summary">附加 · ${names.join("、")}</p>`);
       $(".re-mobile").hidden = !count;
       $(".re-mobile div").innerHTML = summary.querySelector("ul")?.outerHTML || "";
-      if (scanning && !locked) {
+      if (!locked) {
         submit.textContent = count ? `提交总部 · ${count} 件` : "提交总部";
-        submit.disabled = pending || unresolved || Boolean(input.value.trim()) || !count || !camera.hidden;
+        submit.disabled = pending || unresolved || Boolean(input.value.trim()) || !count || scans.some(t=>!t.lines.some(l=>l.quantity)) || !camera.hidden;
       }
       $('[data-action="dismiss"]').hidden = !unresolved && !input.value;
     }
@@ -172,7 +147,7 @@ window.ReceiptEntry = (() => {
         ${t.lines.map((l, j) => line(l, i, j)).join("")}
       </section>`).join("");
       root.querySelectorAll("[data-line]").forEach(el => limits(el, scans[el.closest("[data-ticket]").dataset.ticket].lines[el.dataset.line]));
-      $('[data-action="camera"] span').textContent = camera.hidden ? (photoEnabled?"扫条码":(scans.length ? "再扫一张" : "扫小票")) : "关闭相机";
+      $('[data-action="camera"] span').textContent = camera.hidden ? ("扫条码") : "关闭相机";
       if(photoEnabled)$('[data-action="photo"] span').textContent=scans.length?"再拍一张":"拍小票";
       totals();
     }
@@ -182,7 +157,7 @@ window.ReceiptEntry = (() => {
       closeCamera?.();
       closeCamera = null;
       camera.hidden = true;
-      $('[data-action="camera"] span').textContent = photoEnabled?"扫条码":(scans.length ? "再扫一张" : "扫小票");
+      $('[data-action="camera"] span').textContent = "扫条码";
       totals();
     }
     function statePending(value) {
@@ -193,28 +168,8 @@ window.ReceiptEntry = (() => {
       $('[data-action="camera"]').disabled = $('[data-action="find"]').disabled = value;
       totals();
     }
-    function switchTo(scan) {
-      if (locked) return;
-      serial++; checkId++; checking=null; processingPhoto=false;
-      scanning = scan;
-      statePending(false);
-      stop();
-      manual.forEach(el => { el.hidden = scan; el.classList.toggle("re-off", scan); });
-      orderNo.disabled = scan;
-      manualItems.querySelectorAll("input,select").forEach(control => { control.disabled = scan; });
-      root.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", String((b.dataset.mode === "scan") === scan)));
-      $(".re-body").hidden = summary.hidden = !scan;
-      submit.disabled = false;
-      submit.textContent = "提交总部";
-      input.disabled = !scan;
-      if (scan) {
-        if (!unresolved) message("可连续添加多张小票，寄往同一地址。");
-        draw();
-        if (matchMedia("(pointer:fine)").matches) input.focus({preventScroll:true});
-      }
-    }
     async function find() {
-      if (!scanning || locked || pending) return;
+      if (locked || pending) return;
       stop();
       const sn = input.value.normalize("NFKC").replace(/\s+/g,"");
       input.value=sn;
@@ -237,7 +192,7 @@ window.ReceiptEntry = (() => {
       const run = ++serial;
       const current = () => root.isConnected && serial === run;
       statePending(true);
-      message("正在向银豹查单…");
+      message("正在查询银豹…");
       try {
         let t;
         for (let n = 0; n < 3; n++) {
@@ -250,13 +205,13 @@ window.ReceiptEntry = (() => {
           if (!current()) return;
         }
         if (!current()) return;
-        if (t.sn !== sn || scans.some(r => r.uid === t.uid)) throw Error("单据不一致或已添加，请核对。");
+        if (t.sn !== sn || scans.some(r => r.uid === t.uid && r.source === t.source)) throw Error("单据不一致或已添加，请核对。");
         if (!t.lines.some(l => l.available > 0)) throw Error("没有剩余可寄商品。" + t.previous.join("、"));
         t.lines.forEach(l => { l.quantity = l.available; });
         scans.push(t);
         input.value = "";
         unresolved = false;
-        message(`已添加小票 ${scans.length}，可调整数量或继续扫码。`);
+        message(`已添加小票 ${scans.length}，可调整数量或继续添加。`);
         draw();
         if (matchMedia("(pointer:fine)").matches) input.focus({preventScroll:true});
       } catch (error) {
@@ -293,10 +248,6 @@ window.ReceiptEntry = (() => {
     root.addEventListener("click", async e => {
       const b = e.target.closest("button");
       if (!b || locked) return;
-      if (b.dataset.mode) {
-        if (b.getAttribute("aria-pressed") !== "true") switchTo(b.dataset.mode === "scan");
-        return;
-      }
       if (pending) return;
       const action = b.dataset.action;
       if (action === "find") return find();
@@ -304,7 +255,7 @@ window.ReceiptEntry = (() => {
       if (action === "photo") {
         stop();const run=++serial;
         try{
-          const {camera:open}=await import("./receipt-photo.js?v=1");
+          const {camera:open}=await import("./receipt-photo.js?v=2");
           if(!validRun(run)||locked)return;
           stopPhoto=open(form,blob=>{stopPhoto=null;readPhoto(()=>blob,run);},error=>{
             stopPhoto=null;
@@ -315,14 +266,14 @@ window.ReceiptEntry = (() => {
       }
       if (action === "dismiss") {
         serial++; input.value = ""; unresolved = false;
-        message("可继续扫码。"); totals(); return;
+        input.removeAttribute("aria-invalid");message(""); totals();input.focus();return;
       }
       if (action === "camera") {
         if (!camera.hidden) return stop();
         const run = ++serial;
         try { await import("./receipt-camera.js?v=1"); }
         catch { return message("扫码组件未加载，请使用扫码枪或输入流水号。", true); }
-        if (run !== serial || !root.isConnected || !scanning || locked) return;
+        if (run !== serial || !root.isConnected || locked) return;
         camera.hidden = false;
         document.addEventListener("visibilitychange", stop, {once:true});
         b.querySelector("span").textContent = "关闭相机";
@@ -337,24 +288,23 @@ window.ReceiptEntry = (() => {
       if (!scans[i]) return;
       if (action === "remove") scans.splice(i,1);
       if (action === "all" || action === "zero") scans[i].lines.forEach(l => { l.quantity = action === "all" ? l.available : 0; });
-      if (!unresolved) message(scans.length ? "已更新合寄清单。" : "可扫码添加小票。");
+      if (!unresolved) message(scans.length ? "已更新合寄清单。" : "");
       draw();
     });
-    switchTo(false);
-    if(photoEnabled)switchTo(true);
+    draw();
+    if (matchMedia("(pointer:fine)").matches) input.focus({preventScroll:true});
     return {
-      verifyTyped,
-      busy: () => locked || processingPhoto || (scanning && (pending || !camera.hidden || unresolved || Boolean(input.value.trim()))),
-      lock(value) { locked = value; root.inert = value; },
+      extrasSelected,
+      busy: () => locked || processingPhoto || pending || !camera.hidden || unresolved || Boolean(input.value.trim()),
+      lock(value) { locked = value; root.inert = value; extras.disabled=value; },
       selection() {
-        if (!scanning) return null;
         if (!scans.length || scans.some(t => !t.lines.some(l => l.quantity))) {
           message("每张小票至少寄一件，不寄的请移除。", true);
           root.scrollIntoView({block:"start"});
           return false;
         }
-        return scans.map(({sn, uid, lines}) => ({
-          sn, uid, lines:lines.map(({barcode, product_uid, purchased, refunded, allocated, quantity}) =>
+        return scans.map(({sn, uid, source, lines}) => ({
+          sn, uid, source, lines:lines.map(({barcode, product_uid, purchased, refunded, allocated, quantity}) =>
             ({barcode, product_uid, purchased, refunded, allocated, quantity}))
         }));
       }

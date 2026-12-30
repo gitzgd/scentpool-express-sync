@@ -36,10 +36,10 @@ export function camera(form,onPhoto,onClose) {
   dialog.className="receipt-lens";
   dialog.setAttribute("aria-label","拍照识别单据号");
   dialog.innerHTML=`<header><strong>拍小票</strong><button type="button" aria-label="关闭拍照">关闭</button></header>
-    <div class="lens-preview"><video playsinline autoplay muted></video><div class="lens-guide"></div></div>
+    <div class="lens-preview"><video playsinline autoplay muted></video></div>
     <div class="lens-tip" role="status">正在打开后置摄像头…</div>
     <button type="button" class="lens-shot" disabled>拍照并查单</button>
-    <small>仅拍单据号区域 · 照片用于本次识别，不留存</small>`;
+    <small>照片仅用于本次识别，不留存</small>`;
   document.body.append(dialog);
   const video=dialog.querySelector("video"), shot=dialog.querySelector(".lens-shot");
   let closed=false,stream;
@@ -84,7 +84,7 @@ export function camera(form,onPhoto,onClose) {
       await video.play();
       if(closed)return;
       clearTimeout(timer);
-      dialog.querySelector(".lens-tip").textContent="对准「单据号」一整行，保持清晰";
+      dialog.querySelector(".lens-tip").textContent="拍清小票上方的「单据号」即可";
       shot.disabled=false;
     } catch(e) {
       finish(null,e.name==="NotAllowedError"?"请允许使用相机，或从相册选择小票。":"无法打开摄像头，请改用相册或输入单号。");
