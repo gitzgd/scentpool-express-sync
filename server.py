@@ -43,6 +43,7 @@ from http_limits import HttpRequestError, RequestReadLimitsMixin, reject_overloa
 from runtime_metrics import METRICS, request_category
 from bounded_exports import prepare_export
 import pospal_receipts
+import receipt_photo
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -1036,7 +1037,7 @@ class Handler(RequestReadLimitsMixin, BaseHTTPRequestHandler):
             if not user:
                 raise AppError("账号或密码不正确。", 401)
             token = DB.create_session(user["id"])
-            self.send_json({"user": {**user, "receipt_scan": pospal_receipts.enabled(user)}}, headers={"Set-Cookie": self.session_cookie(token)})
+            self.send_json({"user": {**user, "receipt_scan": pospal_receipts.enabled(user), "receipt_photo": receipt_photo.enabled(user)}}, headers={"Set-Cookie": self.session_cookie(token)})
             return
 
         if path == "/api/logout" and self.command == "POST":
@@ -1136,7 +1137,7 @@ class Handler(RequestReadLimitsMixin, BaseHTTPRequestHandler):
             return
 
         if path == "/api/me" and self.command == "GET":
-            self.send_json({"user": {**user, "receipt_scan": pospal_receipts.enabled(user)}})
+            self.send_json({"user": {**user, "receipt_scan": pospal_receipts.enabled(user), "receipt_photo": receipt_photo.enabled(user)}})
             return
 
         if path == "/api/stores" and self.command == "GET":
@@ -1382,6 +1383,15 @@ class Handler(RequestReadLimitsMixin, BaseHTTPRequestHandler):
             task = TrackingQueue(DB).request(user, "return", request_key=str(body.get("submission_key") or body.get("client_request_id") or ""))
             TRACKING_QUEUE_EVENT.set()
             self.send_json({"queued": True, "task": task, "message": task["message"]}, status=202)
+            return
+
+        if path == "/api/receipts/photo" and self.command == "POST":
+            self.send_json(receipt_photo.detect(user, self))
+            return
+
+        if path == "/api/receipts/verify" and self.command == "POST":
+            pospal_receipts.verify_number(user, self.read_json().get("sn"))
+            self.send_json({"verified": True})
             return
 
         if path == "/api/receipts/lookup" and self.command == "POST":

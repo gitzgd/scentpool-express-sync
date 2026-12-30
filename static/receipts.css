@@ -55,3 +55,36 @@
   .re-mobile summary { padding:14px 2px; }
   .re-code .input:not(:placeholder-shown) { letter-spacing:-.35px; }
 }
+
+.re-photo-tools{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:10px;margin-top:14px}
+.re-photo-tools button{display:flex;align-items:center;gap:7px;justify-content:center;min-height:52px!important;font-size:16px!important;border-radius:12px}
+.re-photo-tools .btn.primary[data-action=photo]{background:#075fca}
+.re-photo-tools button:not(.btn),.re-photo-tools .btn.primary[data-action=camera]{background:#eaf3ff;color:#0856ab;border:1px solid #d1e4fc}
+.re-has-photo .re-bar{margin-top:10px}
+.re-verify{font-size:13px;line-height:1.45;color:#096648}
+.re-verify:empty{display:none}
+.re-verify.bad{color:#ac3219}
+#shipmentForm input[aria-invalid=true]{border-color:#bd381f;box-shadow:0 0 0 2px #ffeee6}
+.re-feedback span{overflow-wrap:anywhere}
+.receipt-lens{width:min(94vw,530px);border:0;padding:18px;background:#fff;color:#142844;border-radius:20px;max-height:96dvh}
+.receipt-lens::backdrop{background:#071321c9}
+.receipt-lens header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:18px}
+.receipt-lens button{font:inherit;min-height:44px;border:none;background:transparent;color:#095abd;cursor:pointer}
+.lens-preview{position:relative;border-radius:12px;overflow:hidden;background:#0c1421}
+.lens-preview video{width:100%;display:block;height:min(52dvh,520px);object-fit:contain}
+.lens-guide{border:2px solid #8effc6;position:absolute;inset:39% 4%;border-radius:7px;box-shadow:0 0 0 100vmax #0918294d;pointer-events:none}
+.receipt-lens .lens-shot{width:100%;background:#075fca;color:white;min-height:54px;font-size:18px;border-radius:12px;font-weight:650}
+.receipt-lens .lens-shot:disabled{opacity:.5}
+.lens-tip,.receipt-lens small{display:block;text-align:center;font-size:15px;margin:12px 0}
+.receipt-lens small{color:#637085;font-size:12px;margin-bottom:2px}
+
+.re-has-photo .re-code input{font-variant-numeric:tabular-nums}
+.re-code input[aria-invalid=true]{border-color:#c24831;background:#fff8f7}
+@media(max-width:650px){
+  .re-has-photo .re-photo-tools{grid-template-columns:1.25fr 1fr 1fr;gap:6px}
+  .re-has-photo .re-photo-tools button{font-size:14px!important;padding:4px;min-width:0;gap:4px}
+  .re-has-photo .re-code input{font-size:16px}
+}
+@media(max-width:365px){
+  .re-has-photo .re-photo-tools [data-action=camera] svg{display:none}
+}

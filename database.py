@@ -3117,9 +3117,9 @@ class Database:
         request_key = str(payload.get("submission_key") or "")
         if (special or request_key) and not re.fullmatch(r"[A-Za-z0-9_-]{16,100}", request_key):
             raise AppError("提交标识无效，请刷新新建页面后重试。")
+        import pospal_receipts
         scanned = "receipts" in payload
         if scanned:
-            import pospal_receipts
             if not pospal_receipts.enabled(user) or shipment_type != "standard":
                 raise AppError("当前账号或发货类型不支持小票录单。", 403)
             if not request_key or raw_items or store_order_no:
@@ -3153,6 +3153,14 @@ class Database:
             store_order_no = "YP-" + secrets.token_hex(8).upper()
         elif not isinstance(raw_items, list) or not raw_items:
             raise AppError("请至少选择一个货品。")
+        elif not special and pospal_receipts.enabled(user) and re.fullmatch(r"[0-9]{16,}|20[0-9 -]{14,}|20[0-9]{6}[0-9A-Za-z -]{10,}", store_order_no):
+            # Preserve ordinary local references. Revalidate receipt numbers before committing manual orders.
+            if request_key:
+                with self.connect_readonly() as check:
+                    replay = self._previous_shipment(check, user, store_id, request_key, digest)
+                if replay is not None:
+                    return replay
+            pospal_receipts.verify_number(user, store_order_no)
 
         now = now_text()
         order_date = now[:10]

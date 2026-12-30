@@ -1,7 +1,7 @@
 /* Pilot is opt-in per authenticated store. The server re-reads every receipt on save. */
 window.ReceiptEntry = (() => {
   "use strict";
-  function mount(form) {
+  function mount(form,photoEnabled=false) {
     const orderNo = form.querySelector("#store_order_no");
     const manualItems = form.querySelector("#itemsBox");
     const submit = form.querySelector('[type="submit"]');
@@ -13,17 +13,22 @@ window.ReceiptEntry = (() => {
     root.innerHTML = `
       <div class="re-tabs" aria-label="录单方式">
         <button type="button" data-mode="manual">人工录单</button>
-        <button type="button" data-mode="scan">扫码录单</button>
+        <button type="button" data-mode="scan">${photoEnabled?"小票录单":"扫码录单"}</button>
       </div>
       <div class="re-body" hidden>
+        ${photoEnabled?`<div class="re-photo-tools">
+          <button class="btn primary" type="button" data-action="photo"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h3l2-3h6l2 3h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></svg><span>拍小票</span></button>
+          <button type="button" data-action="album">从相册选</button>
+          <input type="file" hidden accept="image/*" aria-label="选择小票照片">
+        </div>`:""}
         <div class="re-bar">
           <button class="btn primary" type="button" data-action="camera">
             <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" stroke="currentColor" stroke-width="1.8" fill="none">
               <path d="M3 8V3h5m8 0h5v5m0 8v5h-5M8 21H3v-5M7 7v10m4-10v10m3-10v10m3-10v10"/>
-            </svg><span>扫小票</span>
+            </svg><span>${photoEnabled?"扫条码":"扫小票"}</span>
           </button>
           <div class="re-code">
-            <input class="input" aria-label="银豹小票流水号" placeholder="扫码枪或输入 21 位流水号" inputmode="numeric" autocomplete="off" enterkeyhint="search">
+            <input class="input" aria-label="银豹小票流水号" placeholder="输入 21 位单据号" inputmode="numeric" autocomplete="off" enterkeyhint="search">
             <button type="button" data-action="find">查单</button>
           </div>
         </div>
@@ -42,11 +47,76 @@ window.ReceiptEntry = (() => {
     form.prepend(root);
     const $ = sel => root.querySelector(sel);
     const input = $(".re-code input"), camera = $(".re-camera");
+    if (photoEnabled) $(".re-photo-tools").append($('[data-action="camera"]'));
     const summary = document.createElement("aside");
     summary.className = "panel panel-pad re-summary";
     sidebar.after(summary);
     let scans = [], scanning = false, pending = false, locked = false, closeCamera, serial = 0;
-    let unresolved = false;
+    let unresolved = false, processingPhoto = false, stopPhoto;
+    root.classList.toggle("re-has-photo",photoEnabled);
+    const manualFeedback=document.createElement("small");
+    manualFeedback.className="re-verify";
+    manualFeedback.setAttribute("aria-live","polite");
+    orderNo.after(manualFeedback);
+    let verified="", checking=null, checkId=0;
+    function needsCheck() { return /^([0-9]{16,}|20[0-9 -]{14,}|20[0-9]{6}[0-9A-Za-z -]{10,})$/.test(orderNo.value.trim()); }
+    function verification(text,invalid=false) {
+      manualFeedback.textContent=text;
+      manualFeedback.classList.toggle("bad",invalid);
+      orderNo.setAttribute("aria-invalid",String(invalid));
+    }
+    async function verifyTyped() {
+      if(scanning||!needsCheck()||verified===orderNo.value.trim())return true;
+      const sn=orderNo.value.trim(), turn=checkId;
+      if(!/^[0-9]{21}$/.test(sn)){
+        verification("单据号应为 21 位数字，请修改后重查。",true);
+        return false;
+      }
+      if(checking)return checking;
+      verification("正在核对销售单据号…");
+      checking=(async()=>{
+        try{
+          await api("/api/receipts/verify",{method:"POST",body:JSON.stringify({sn})});
+          if(turn!==checkId||sn!==orderNo.value.trim()||scanning)return false;
+          verified=sn;verification("银豹已确认该销售单据");return true;
+        }catch(e){
+          if(turn===checkId)verification(e.message,true);
+          return false;
+        }finally{if(turn===checkId)checking=null;}
+      })();
+      return checking;
+    }
+    orderNo.addEventListener("input",()=>{checkId++;checking=null;verified="";verification("");});
+    orderNo.addEventListener("blur",verifyTyped);
+    function validRun(run){return run===serial && scanning && form.isConnected;}
+    async function readPhoto(getShot,run){
+      if(!validRun(run))return;
+      processingPhoto=true;
+      statePending(true);
+      message("正在识别单据号…");
+      try{
+        const blob=await getShot();
+        if(!validRun(run))return;
+        const {sn}=await api("/api/receipts/photo",{method:"POST",headers:{"Content-Type":"image/jpeg"},body:blob});
+        if(!validRun(run))return;
+        if(!/^[0-9]{21}$/.test(sn))throw Error("未识别到完整单据号，请重拍。");
+        processingPhoto=false;
+        statePending(false);
+        input.value=sn;
+        await find();
+      }catch(e){
+        if(validRun(run)){unresolved=true;message(e.message,true);}
+      }finally{
+        if(validRun(run)){processingPhoto=false;statePending(false);}
+      }
+    }
+    const album=$('input[type="file"]');
+    if(album)album.onchange=()=>{
+      const file=album.files[0];album.value="";
+      if(!file||locked||!scanning||pending)return;
+      stop();
+      readPhoto(async()=>{const {photoFile}=await import("./receipt-photo.js?v=1");return photoFile(file);},++serial);
+    };
     function message(text, bad = false) {
       $(".re-feedback span").textContent = text;
       $(".re-feedback").classList.toggle("re-error", bad);
@@ -102,27 +172,30 @@ window.ReceiptEntry = (() => {
         ${t.lines.map((l, j) => line(l, i, j)).join("")}
       </section>`).join("");
       root.querySelectorAll("[data-line]").forEach(el => limits(el, scans[el.closest("[data-ticket]").dataset.ticket].lines[el.dataset.line]));
-      $('[data-action="camera"] span').textContent = camera.hidden ? (scans.length ? "再扫一张" : "扫小票") : "关闭相机";
+      $('[data-action="camera"] span').textContent = camera.hidden ? (photoEnabled?"扫条码":(scans.length ? "再扫一张" : "扫小票")) : "关闭相机";
+      if(photoEnabled)$('[data-action="photo"] span').textContent=scans.length?"再拍一张":"拍小票";
       totals();
     }
     function stop() {
       document.removeEventListener("visibilitychange", stop);
+      stopPhoto?.();stopPhoto=null;
       closeCamera?.();
       closeCamera = null;
       camera.hidden = true;
-      $('[data-action="camera"] span').textContent = scans.length ? "再扫一张" : "扫小票";
+      $('[data-action="camera"] span').textContent = photoEnabled?"扫条码":(scans.length ? "再扫一张" : "扫小票");
       totals();
     }
     function statePending(value) {
       pending = value;
       input.readOnly = value;
       $(".re-list").inert = value;
+      root.querySelectorAll(".re-photo-tools button").forEach(b=>b.disabled=value);
       $('[data-action="camera"]').disabled = $('[data-action="find"]').disabled = value;
       totals();
     }
     function switchTo(scan) {
       if (locked) return;
-      serial++;
+      serial++; checkId++; checking=null; processingPhoto=false;
       scanning = scan;
       statePending(false);
       stop();
@@ -143,13 +216,16 @@ window.ReceiptEntry = (() => {
     async function find() {
       if (!scanning || locked || pending) return;
       stop();
-      const sn = input.value.trim();
+      const sn = input.value.normalize("NFKC").replace(/\s+/g,"");
+      input.value=sn;
       if (!/^[0-9]{21}$/.test(sn)) {
+        input.setAttribute("aria-invalid","true");
         totals();
-        message("请扫完整的 21 位小票流水号。", true);
+        message("单据号应为 21 位数字，请核对并修改。", true);
         input.select();
         return;
       }
+      input.removeAttribute("aria-invalid");
       if (scans.some(t => t.sn === sn)) {
         input.value = "";
         unresolved = false;
@@ -168,7 +244,7 @@ window.ReceiptEntry = (() => {
           t = await api("/api/receipts/lookup", {method:"POST", body:JSON.stringify({sn})});
           if (!current()) return;
           if (!t.pending) break;
-          if (n === 2) throw Error("暂未查到这张小票，请核对门店或稍后再查。");
+          if (n === 2) throw Error("本店未查到此单，可能输入或识别有误。请修改单据号后重查，刚收银请稍后重试。");
           message(`小票可能还在上传，正在重试（${n+1}/2）…`);
           await new Promise(r => setTimeout(r, n ? 2300 : 1100));
           if (!current()) return;
@@ -186,6 +262,7 @@ window.ReceiptEntry = (() => {
       } catch (error) {
         if (!current()) return;
         unresolved = true;
+        input.setAttribute("aria-invalid","true");
         message(error.status === 0 ? "网络异常，请重新查单。" : error.message, true);
         input.select();
       } finally {
@@ -193,7 +270,7 @@ window.ReceiptEntry = (() => {
       }
     }
     input.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); find(); } });
-    input.addEventListener("input", totals);
+    input.addEventListener("input", ()=>{input.removeAttribute("aria-invalid");totals();});
     function edit(event, action) {
       const el = event.target.closest("[data-line]");
       if (!el || pending || locked) return;
@@ -223,6 +300,19 @@ window.ReceiptEntry = (() => {
       if (pending) return;
       const action = b.dataset.action;
       if (action === "find") return find();
+      if (action === "album") {stop();album.click();return;}
+      if (action === "photo") {
+        stop();const run=++serial;
+        try{
+          const {camera:open}=await import("./receipt-photo.js?v=1");
+          if(!validRun(run)||locked)return;
+          stopPhoto=open(form,blob=>{stopPhoto=null;readPhoto(()=>blob,run);},error=>{
+            stopPhoto=null;
+            if(validRun(run)&&error)message(error,true);
+          });
+        } catch {message("无法启动相机，请重试或用手输。",true);}
+        return;
+      }
       if (action === "dismiss") {
         serial++; input.value = ""; unresolved = false;
         message("可继续扫码。"); totals(); return;
@@ -251,8 +341,10 @@ window.ReceiptEntry = (() => {
       draw();
     });
     switchTo(false);
+    if(photoEnabled)switchTo(true);
     return {
-      busy: () => locked || (scanning && (pending || !camera.hidden || unresolved || Boolean(input.value.trim()))),
+      verifyTyped,
+      busy: () => locked || processingPhoto || (scanning && (pending || !camera.hidden || unresolved || Boolean(input.value.trim()))),
       lock(value) { locked = value; root.inert = value; },
       selection() {
         if (!scanning) return null;

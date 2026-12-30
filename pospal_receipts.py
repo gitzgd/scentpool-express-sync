@@ -49,7 +49,7 @@ def enabled(user):
 
 def _sn(value):
     if not isinstance(value, str) or not re.fullmatch(r"[0-9]{21}", value):
-        raise AppError("请扫描小票底部完整的 21 位流水号。")
+        raise AppError("单据号应为 21 位数字，请核对并修改。")
     return value
 
 
@@ -210,6 +210,17 @@ def read_tickets(user, numbers):
     if len({t["uid"] for t in tickets}) != len(tickets):
         raise AppError("同张销售单不能重复寄送。", 409)
     return account, tickets
+
+
+def verify_number(user, number):
+    if not enabled(user):
+        raise AppError("本店未配置银豹查单。", 403)
+    try:
+        read_tickets(user, [number])
+    except AppError as error:
+        if error.details.get("not_synced"):
+            raise AppError("未在本店查到这个销售单据号，可能输入有误。请修改后重查，刚收银可稍后重试。", 422) from None
+        raise
 
 
 def available(conn, store_id, account, ticket):

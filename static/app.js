@@ -608,7 +608,7 @@ async function apiRequest(path, options = {}) {
   const epoch = pageEpoch;
   const method = String(options.method || "GET").toUpperCase();
   const headers = { ...(options.headers || {}) };
-  if (options.body && !(options.body instanceof FormData)) {
+  if (options.body && !(options.body instanceof FormData) && !(options.body instanceof Blob)) {
     headers["Content-Type"] = "application/json";
   }
   const controller = new AbortController();
@@ -625,6 +625,7 @@ async function apiRequest(path, options = {}) {
     data = contentType.includes("application/json") ? await response.json() : await response.text();
   } catch (error) {
     if (epoch !== pageEpoch) throw new StaleViewError();
+    if (path.startsWith("/api/receipts/")) throw new ApiError("暂时无法查单，请检查网络并重试。");
     if (method !== "GET") throw new ApiError("暂未确认提交结果。请保留当前内容，先核对结果，不要另建一笔重复提交。", 0, { uncertain: true });
     throw new ApiError(error.name === "AbortError" ? "读取超时，请检查网络后重试。" : "暂时无法连接，请检查网络。", 0);
   } finally {
@@ -1630,15 +1631,15 @@ async function mountReceipts(form) {
       const styles = new Promise((resolve, reject) => {
         const css = document.createElement("link");
         css.rel = "stylesheet";
-        css.href = "/static/receipts.css?v=1";
+        css.href = "/static/receipts.css?v=photo2";
         css.onload = resolve;
         css.onerror = () => { css.remove(); reject(new Error("小票样式未加载")); };
         document.head.append(css);
       });
-      receiptAssets = Promise.all([styles, import("/static/receipts.js?v=1")]);
+      receiptAssets = Promise.all([styles, import("/static/receipts.js?v=photo2")]);
     }
     await receiptAssets;
-    if (form.isConnected && state.user?.receipt_scan) form.receipts = window.ReceiptEntry.mount(form);
+    if (form.isConnected && state.user?.receipt_scan) form.receipts = window.ReceiptEntry.mount(form, Boolean(state.user.receipt_photo));
   } catch {
     receiptAssets = null;
     if (form.isConnected) toast("未能加载小票组件，可继续人工录单。");
@@ -1657,11 +1658,17 @@ function bindSubmit() {
     captureSubmitDraft();
     const submitButton = event.currentTarget.querySelector('button[type="submit"]');
     if (busyOperations.has(submitButton)) return;
-    const receipts = event.currentTarget.receipts;
+    const submitForm=event.currentTarget;
+    const receipts = submitForm.receipts;
     if (receipts?.busy()) return;
+    if (receipts && !(await receipts.verifyTyped())) {
+      document.getElementById("store_order_no")?.focus();
+      return;
+    }
+    if (!submitButton.isConnected || receipts?.busy() || busyOperations.has(submitButton)) return;
     const scanned = receipts ? receipts.selection() : null;
     if (scanned === false) return;
-    const form = new FormData(event.currentTarget);
+    const form = new FormData(submitForm);
     const payload = {
       store_id: form.get("store_id"),
       recipient_name: form.get("recipient_name"),
