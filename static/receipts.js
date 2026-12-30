@@ -1,7 +1,7 @@
 /* Pilot is opt-in per authenticated store. The server re-reads every receipt on save. */
 window.ReceiptEntry = (() => {
   "use strict";
-  function mount(form,photoEnabled=false) {
+  function mount(form,photoEnabled=false,giftCatalog=[]) {
     const orderNo = form.querySelector("#store_order_no");
     const manualItems = form.querySelector("#itemsBox");
     const submit = form.querySelector('[type="submit"]');
@@ -47,17 +47,47 @@ window.ReceiptEntry = (() => {
     root.after(receiver);
     const fill=form.querySelector("[data-recipient-action]");
     if(fill)receiver.append(fill);
-    const extras = document.createElement("fieldset");
+    const gifts = giftCatalog.map(({barcode,name,spec})=>({barcode,name,spec,quantity:0}));
+    const selectedGifts = () => gifts.filter(g=>g.quantity).map(({barcode,quantity})=>({barcode,quantity}));
+    const extras = document.createElement("details");
     extras.className = "re-extras";
-    extras.innerHTML = `<legend>附加<span>选填</span></legend>
-      <label><input type="checkbox" value="spray">喷雾小样</label>
-      <label><input type="checkbox" value="incense">线香小样</label>`;
+    extras.innerHTML = `<summary><strong>加赠商品</strong><span aria-live="polite"></span></summary>
+      <div class="re-gift-options">${gifts.map((g,i)=>{
+        const name=escapeHtml(g.name);
+        return `<div class="re-line" data-gift="${i}">
+          <div><b>${name}</b>${g.spec?`<small>${escapeHtml(g.spec)}</small>`:""}<small class="re-gift-sale"></small></div>
+          <div class="re-count">
+            <button type="button" data-step="-1" aria-label="少送一件 ${name}" disabled>−</button>
+            <input type="text" inputmode="numeric" aria-label="${name} 加赠数量" autocomplete="off" value="0">
+            <button type="button" data-step="1" aria-label="多送一件 ${name}">+</button>
+          </div>
+        </div>`;
+      }).join("")}</div>
+      <div role="alert" class="re-gift-error"></div>`;
     const remark=form.querySelector("#remark");
-    remark.closest(".field").before(extras);
-    remark.placeholder="其他赠品或寄送要求（选填）";
-    const extraLabels={spray:"喷雾小样",incense:"线香小样"};
-    const extrasSelected=()=>Array.from(extras.querySelectorAll(":checked"),e=>e.value);
-    extras.addEventListener("change",()=>totals());
+    if(gifts.length)remark.closest(".field").before(extras);
+    remark.placeholder="寄送要求（选填）";
+    function setGift(e) {
+      const el=e.target.closest("[data-gift]");
+      if(!el || locked || pending)return;
+      const g=gifts[el.dataset.gift], box=el.querySelector("input");
+      const step=Number(e.target.dataset.step||0);
+      const text=step?String(g.quantity+step):box.value.normalize("NFKC").trim();
+      const valid=/^[0-9]{0,6}$/.test(text);
+      extras.querySelector(".re-gift-error").textContent=valid?"":"加赠数量请填 0 至 999999 的整数。";
+      if(!valid){box.value=g.quantity;box.select();return;}
+      g.quantity=Number(text);
+      if(step || text)box.value=g.quantity;
+      el.querySelector('[data-step="-1"]').disabled=!g.quantity;
+      el.querySelector('[data-step="1"]').disabled=g.quantity>=999999;
+      el.classList.toggle("re-chosen",g.quantity>0);
+      totals();
+    }
+    extras.addEventListener("click",e=>{if(e.target.closest("[data-step]"))setGift(e);});
+    extras.addEventListener("input",setGift);
+    extras.addEventListener("focusin",e=>{if(e.target.tagName==="INPUT")e.target.select();});
+    extras.addEventListener("focusout",e=>{if(e.target.tagName==="INPUT"&&!e.target.value.trim())e.target.value="0";});
+    extras.addEventListener("keydown",e=>{if(e.target.tagName==="INPUT"&&e.key==="Enter"){e.preventDefault();e.target.blur();}});
     let scans = [], pending = false, locked = false, closeCamera, serial = 0;
     let unresolved = false, processingPhoto = false, stopPhoto;
     root.classList.toggle("re-has-photo",photoEnabled);
@@ -104,18 +134,25 @@ window.ReceiptEntry = (() => {
         const prior = items.get(l.barcode);
         items.set(l.barcode, { name:l.name, quantity:l.quantity + (prior?.quantity || 0) });
       }
+      const picked = gifts.filter(g=>g.quantity);
+      const added = picked.reduce((n,g)=>n+g.quantity,0);
+      const total = count+added;
+      extras.querySelector("summary span").textContent = added ? `${picked.length} 款 · ${added} 件` : `选填 · ${gifts.length} 款`;
+      extras.querySelectorAll("[data-gift]").forEach(el=>{
+        const sales = items.get(gifts[el.dataset.gift].barcode)?.quantity || 0;
+        el.querySelector(".re-gift-sale").textContent=sales?`小票已选 ${sales} 件`:"";
+      });
       $(".re-tally").hidden = !scans.length;
-      $(".re-tally").innerHTML = `<b>${scans.length} 张小票 · 合寄 ${count} 件</b><span>本次不寄 ${left} 件</span>`;
-      summary.innerHTML = `<div class="section-title"><h2>合寄明细</h2><span class="count-pill">${items.size} 款 · ${count} 件</span></div>
-        ${count ? `<ul class="summary-list">${Array.from(items.values(), row =>
-          `<li><strong>${escapeHtml(row.name)}</strong><span class="count-pill">× ${row.quantity}</span></li>`).join("")}</ul>` :
-          '<p class="muted">查询小票后，在这里核对商品和数量。</p>'}`;
-      const names = extrasSelected().map(k=>extraLabels[k]);
-      if(names.length)summary.insertAdjacentHTML("beforeend",`<p class="re-extra-summary">附加 · ${names.join("、")}</p>`);
+      $(".re-tally").innerHTML = `<b>${scans.length} 张小票 · 合寄 ${total} 件</b><span>${added?`含加赠 ${added} 件`:""}${added&&left?" · ":""}${left?`本次不寄 ${left} 件`:""}</span>`;
+      const kinds = new Set([...items.keys(), ...picked.map(g=>g.barcode)]).size;
+      const rows = list => `<ul class="summary-list">${list.map(row=>`<li><strong>${escapeHtml(row.name)}</strong><span class="count-pill">× ${row.quantity}</span></li>`).join("")}</ul>`;
+      const detail = (count ? rows(Array.from(items.values())) : '<p class="muted">查询小票后，在这里核对商品和数量。</p>') +
+        (added ? `<div class="re-extra-summary"><b>额外赠送 · ${added} 件</b>${rows(picked)}</div>` : "");
+      summary.innerHTML = `<div class="section-title"><h2>合寄明细</h2><span class="count-pill">${kinds} 款 · ${total} 件</span></div>${detail}`;
       $(".re-mobile").hidden = !count;
-      $(".re-mobile div").innerHTML = summary.querySelector("ul")?.outerHTML || "";
+      $(".re-mobile div").innerHTML = detail;
       if (!locked) {
-        submit.textContent = count ? `提交总部 · ${count} 件` : "提交总部";
+        submit.textContent = count ? `提交总部 · ${total} 件` : "提交总部";
         submit.disabled = pending || unresolved || Boolean(input.value.trim()) || !count || scans.some(t=>!t.lines.some(l=>l.quantity)) || !camera.hidden;
       }
       $('[data-action="dismiss"]').hidden = !unresolved && !input.value;
@@ -164,6 +201,7 @@ window.ReceiptEntry = (() => {
       pending = value;
       input.readOnly = value;
       $(".re-list").inert = value;
+      extras.inert = value || locked;
       root.querySelectorAll(".re-photo-tools button").forEach(b=>b.disabled=value);
       $('[data-action="camera"]').disabled = $('[data-action="find"]').disabled = value;
       totals();
@@ -294,9 +332,9 @@ window.ReceiptEntry = (() => {
     draw();
     if (matchMedia("(pointer:fine)").matches) input.focus({preventScroll:true});
     return {
-      extrasSelected,
+      selectedGifts,
       busy: () => locked || processingPhoto || pending || !camera.hidden || unresolved || Boolean(input.value.trim()),
-      lock(value) { locked = value; root.inert = value; extras.disabled=value; },
+      lock(value) { locked = value; root.inert = value; extras.inert=value || pending; },
       selection() {
         if (!scans.length || scans.some(t => !t.lines.some(l => l.quantity))) {
           message("每张小票至少寄一件，不寄的请移除。", true);

@@ -99,9 +99,9 @@ class ReceiptRoutes(unittest.TestCase):
                 self.db.create_shipment(self.user, dict(draft(first), extras=["wrong"]))
             ok = self.db.create_shipment(
                 self.user,
-                dict(draft(first, second), extras=["incense", "spray"], remark="demo"),
+                dict(draft(first, second), remark="demo"),
             )
-            self.assertEqual(ok["remark"], "附加：喷雾小样、线香小样\ndemo")
+            self.assertEqual(ok["remark"], "demo")
             self.assertEqual(sorted(i["quantity"] for i in ok["items"]), [4, 10])
             self.assertEqual(ok["receipt_count"], 2)
             with self.db.connect_readonly() as con:
@@ -116,6 +116,45 @@ class ReceiptRoutes(unittest.TestCase):
             with self.assertRaises(AppError) as duplicate:
                 ticket(FIRST)
             self.assertEqual(duplicate.exception.status, 409)
+
+    def test_gifts_with_same_sku_retries_and_guardrails(self):
+        data = sample()
+        for code in ["DEMO-2", "GIFT", "OLD"]:
+            self.db.upsert_product({
+                "barcode": code, "name": "赠品 " + code, "category": "赠品",
+                "status": "停用" if code == "OLD" else "启用",
+            })
+
+        def query(a, k, v, deadline):
+            return [data[v]] if a == "demo-1" and v in data else []
+
+        with patch.object(p, "_query", side_effect=query):
+            ticket = p.lookup(self.db, self.user, {"sn": FIRST})
+            for line in ticket["lines"]:
+                line["quantity"] = 1
+            gift = {"barcode": "GIFT", "quantity": 3}
+            for invalid in (None, {}, [None], [gift, gift], [dict(gift, name="fake")],
+                            *[[dict(gift, barcode=c)] for c in ("", "OLD", "MISSING", "DEMO-PRODUCT")],
+                            *[[dict(gift, quantity=q)] for q in (0, -1, True, 1.2, "1", 1000000)]):
+                with self.assertRaises(AppError):
+                    self.db.create_shipment(self.user, dict(draft(ticket), gifts=invalid))
+            with self.assertRaises(AppError):
+                self.db.create_shipment(self.user, dict(draft(ticket), extras=["spray"]))
+            payload = dict(draft(ticket), gifts=[gift, {"barcode": "DEMO-2", "quantity": 2}])
+            saved = self.db.create_shipment(self.user, payload)
+            self.assertEqual({r["product_barcode"]:r["quantity"] for r in saved["items"]},
+                             {"DEMO-PRODUCT": 1, "DEMO-2": 3, "GIFT": 3})
+            self.assertEqual(saved["remark"], "")
+            payload["gifts"].reverse()
+            self.assertEqual(self.db.create_shipment(self.user, payload)["id"], saved["id"])
+            gift["quantity"] += 1
+            with self.assertRaises(AppError):
+                self.db.create_shipment(self.user, payload)
+            with self.db.connect_readonly() as conn:
+                self.assertEqual(dict(conn.execute("SELECT barcode,quantity FROM receipt_allocations")),
+                                 {"DEMO-PRODUCT": 1, "DEMO-2": 1})
+            remaining = p.lookup(self.db, self.user, {"sn": FIRST})
+            self.assertEqual(next(r["available"] for r in remaining["lines"] if r["barcode"]=="DEMO-2"), 1)
 
     def test_incomplete_configuration(self):
         os.environ.pop("SCENTPOOL_POSPAL_SEPARATE_APP_KEY")

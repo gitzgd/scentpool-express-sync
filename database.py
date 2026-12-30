@@ -3119,6 +3119,9 @@ class Database:
             raise AppError("提交标识无效，请刷新新建页面后重试。")
         import pospal_receipts
         scanned = "receipts" in payload
+        if "gifts" in payload and not scanned:
+            raise AppError("加赠商品需要关联小票。")
+        gifts = pospal_receipts.gift_selection(payload.get("gifts", []))
         if "extras" in payload:
             if not scanned:
                 raise AppError("附加小样需要关联小票。")
@@ -3136,6 +3139,7 @@ class Database:
             "address": address, "remark": remark, "items": raw_items, **context,
             **({"store_order_no": store_order_no} if not special else {}),
             **({"receipts": payload["receipts"]} if scanned else {}),
+            **({"gifts": gifts} if gifts else {}),
         }, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
         if not recipient_name:
@@ -3155,6 +3159,8 @@ class Database:
                 replay = self._previous_shipment(check, user, store_id, request_key, digest)
                 if replay is not None:
                     return replay
+            if payload.get("extras"):
+                raise AppError("赠品选择方式已更新，请刷新后选择赠品和数量。", 409)
             prepared = pospal_receipts.prepare(user, payload["receipts"])
             store_order_no = "YP-" + secrets.token_hex(8).upper()
         elif not isinstance(raw_items, list) or not raw_items:
@@ -3190,6 +3196,8 @@ class Database:
                     return replay
             if scanned:
                 raw_items, allocation_rows = pospal_receipts.allocate(conn, store_id, payload["receipts"], prepared)
+                if gifts:
+                    raw_items = pospal_receipts.add_gifts(conn, raw_items, gifts)
             elif re.fullmatch(r"[0-9]{21}", store_order_no) and conn.execute(
                 """SELECT 1 FROM receipt_allocations a JOIN shipments s ON s.id=a.shipment_id
                    WHERE s.store_id=? AND a.sn=? LIMIT 1""", (store_id, store_order_no)

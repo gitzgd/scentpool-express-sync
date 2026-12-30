@@ -112,7 +112,38 @@ def enabled(user):
     return bool(_accounts(user))
 
 
+def gift_selection(value):
+    """Validate before lookup. Canonical order also makes retries order-independent."""
+    if not isinstance(value, list) or len(value) > MAX_ROWS:
+        raise AppError("请重新选择赠品。")
+    selected = {}
+    for row in value:
+        if not isinstance(row, dict) or set(row) != {"barcode", "quantity"}:
+            raise AppError("赠品明细格式不正确。")
+        code, qty = row["barcode"], row["quantity"]
+        if not isinstance(code, str) or not code or code != code.strip() or code in selected:
+            raise AppError("赠品编码无效或重复，请重新选择。")
+        if type(qty) is not int or not 1 <= qty <= 999999:
+            raise AppError("赠品数量必须为 1 至 999999 的整数。")
+        selected[code] = qty
+    return dict(sorted(selected.items()))
+
+
+def add_gifts(conn, items, gifts):
+    """Only the parcel totals grow. Receipt allocations remain exactly as purchased."""
+    totals = {r["barcode"]: r["quantity"] for r in items}
+    for barcode, quantity in gifts.items():
+        if not conn.execute(
+            "SELECT 1 FROM products WHERE barcode=? AND status='启用' AND category='赠品'",
+            (barcode,),
+        ).fetchone():
+            raise AppError("赠品已停用或分类已变更，请刷新后重新选择。", 409)
+        totals[barcode] = totals.get(barcode, 0) + quantity
+    return [{"barcode": k, "quantity": v} for k, v in totals.items()]
+
+
 def extra_note(payload):
+    """Rebuild the digest only for a retry of a previously saved sample note."""
     labels = {"spray": "喷雾小样", "incense": "线香小样"}
     choices = payload.get("extras", [])
     if (

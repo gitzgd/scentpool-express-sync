@@ -1635,15 +1635,15 @@ async function mountReceipts(form) {
       const styles = new Promise((resolve, reject) => {
         const css = document.createElement("link");
         css.rel = "stylesheet";
-        css.href = "/static/receipts.css?v=entry3";
+        css.href = "/static/receipts.css?v=gifts1";
         css.onload = resolve;
         css.onerror = () => { css.remove(); reject(new Error("小票样式未加载")); };
         document.head.append(css);
       });
-      receiptAssets = Promise.all([styles, import("/static/receipts.js?v=entry3")]);
+      receiptAssets = Promise.all([styles, import("/static/receipts.js?v=gifts1")]);
     }
     await receiptAssets;
-    if (form.isConnected && state.user?.receipt_scan) form.receipts = window.ReceiptEntry.mount(form, Boolean(state.user.receipt_photo));
+    if (form.isConnected && state.user?.receipt_scan) form.receipts = window.ReceiptEntry.mount(form, Boolean(state.user.receipt_photo), state.productsGrouped?.["赠品"] || []);
   } catch {
     receiptAssets = null;
     if (form.isConnected) {
@@ -1684,7 +1684,7 @@ function bindSubmit() {
       phone: form.get("phone"),
       address: form.get("address"),
       remark: form.get("remark"),
-      ...(scanned ? { receipts: scanned, extras:receipts.extrasSelected() } : { store_order_no: form.get("store_order_no"), items: validSubmitItems() }),
+      ...(scanned ? { receipts: scanned, gifts: receipts.selectedGifts() } : { store_order_no: form.get("store_order_no"), items: validSubmitItems() }),
     };
     try {
       receipts?.lock(true);
@@ -1833,11 +1833,19 @@ function renderStoreShipmentRemark(row) {
 function receiptTrace(row) {
   if (!row.receipt_count) return "";
   const names = new Map((row.items || []).map(item => [item.product_barcode, item.product_name]));
+  const sales = new Map();
+  for (const line of Object.values(row.receipt_groups || {}).flat()) {
+    sales.set(line.barcode, (sales.get(line.barcode) || 0) + line.quantity);
+  }
+  const gifts = (row.items || []).filter(i=>i.product_category==="赠品").map(i=>({
+    name:i.product_name, quantity:i.quantity - (sales.get(i.product_barcode) || 0)
+  })).filter(g=>g.quantity > 0);
   return `<details class="re-trace"><summary>银豹 · ${Number(row.receipt_count)} 张小票</summary>
     ${Object.entries(row.receipt_groups || {}).map(([sn, lines]) =>
       `<div><code>${escapeHtml(sn)}</code>${lines.map(l =>
         `<div>${escapeHtml(names.get(l.barcode) || l.barcode)} × ${Number(l.quantity)}</div>`).join("")}</div>`
-    ).join("")}</details>`;
+    ).join("")}
+    ${gifts.length ? `<div><b>额外赠送</b>${gifts.map(g=>`<div>${escapeHtml(g.name)} × ${g.quantity}</div>`).join("")}</div>` : ""}</details>`;
 }
 
 function renderShipmentItemsWithEditButton(row) {

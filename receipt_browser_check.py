@@ -32,6 +32,8 @@ def run(tmp):
     server.DB = db = Database(tmp + "/db")
     users, environ = setup(db)
     os.environ.update(environ)
+    for n in range(5):
+        db.upsert_product({"barcode": f"DEMO-GIFT-{n}", "name": f"试用装 {n}", "category": "赠品"})
     data = sample()
     calls = []
 
@@ -134,14 +136,25 @@ def run(tmp):
             scan(FIRST)
             assert len(calls) == count and page.locator("[data-line] input").first.input_value() == "4"
             assert page.input_value("#recipient_name")=="合成收件人长姓名始终可见"
-            page.check('.re-extras input[value="spray"]')
-            expect(page.locator(".re-extra-summary")).to_contain_text("喷雾小样")
+            page.click(".re-extras summary")
+            expect(page.locator("[data-gift]")).to_have_count(5)
+            page.click('[data-gift="0"] [data-step="1"]')
+            page.click('[data-gift="0"] [data-step="1"]')
+            page.fill('[data-gift="1"] input', "4")
+            page.click('[data-gift="1"] [data-step="-1"]')
+            page.fill('[data-gift="2"] input', "1")
+            page.click('[data-gift="2"] [data-step="-1"]')
+            expect(page.locator(".re-extras summary")).to_contain_text("2 款 · 5 件")
+            expect(page.locator(".re-summary .re-extra-summary")).to_contain_text("试用装 0")
             scan(SECOND)
             wait_count(2)
-            expect(page.locator(".re-tally")).to_contain_text("合寄 8 件")
+            expect(page.locator(".re-tally")).to_contain_text("合寄 13 件")
+            expect(page.locator(".re-tally")).to_contain_text("含加赠 5 件")
+            page.locator(".re-extras").screenshot(path=str(qa / f"gifts-{width}.png"))
             if mob:
                 page.click(".re-mobile summary")
                 expect(page.locator(".re-mobile")).to_contain_text("× 6")
+                expect(page.locator(".re-mobile")).to_contain_text("试用装 1")
             page.evaluate("window.scrollTo(0,0)")
             print(
                 "layout",
@@ -163,17 +176,19 @@ def run(tmp):
                 page.click("#shipmentForm button[type=submit]")
             assert resp.value.status == 201, resp.value.text()[:140]
             parcel = resp.value.json()["shipment"]
-            assert parcel["receipt_count"] == 2 and sorted(i["quantity"] for i in parcel["items"]) == [2, 6]
-            assert parcel["remark"].startswith("附加：喷雾小样\n") and "模拟备注" in parcel["remark"]
+            assert parcel["receipt_count"] == 2 and sorted(i["quantity"] for i in parcel["items"]) == [2, 2, 3, 6]
+            assert parcel["remark"] == "模拟备注" * 12
             page.wait_for_selector(".re-ticket", state="detached")
             expect(page.locator(".re-code input")).to_have_value("")
-            assert not page.locator(".re-extras input:checked").count()
+            expect(page.locator(".re-extras summary")).to_contain_text("选填 · 5 款")
+            expect(page.locator(".re-extras input").first).to_have_value("0")
             page.locator("#submitRecent .re-trace summary").first.click()
             expect(page.locator("#submitRecent .re-trace").first).to_contain_text(FIRST)
             expect(page.locator("#submitRecent .re-trace").first).to_contain_text(SECOND)
+            expect(page.locator("#submitRecent .re-trace").first).to_contain_text("试用装 1 × 3")
             print(
                 width,
-                "PASS merge, quantity, retry, duplicate, sample note, actual HTTP submit and UI reset",
+                "PASS merge, quantity, retry, duplicate, catalog gifts, actual HTTP submit and UI reset",
             )
             db.delete_shipment(parcel["id"], users["store"])
             page.close()
