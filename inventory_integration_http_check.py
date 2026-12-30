@@ -38,7 +38,7 @@ def main():
             return response.status, (json.loads(payload) if "json" in response.headers.get("Content-Type", "") else payload)
     assert request("/catalog", auth=False)[0] == 401
     status, catalog = request("/catalog")
-    assert status == 200 and len(catalog["profiles"]) == 3
+    assert status == 200 and {p["id"] for p in catalog["profiles"]} == {"kunming","kunming_sf"}
     assert all(set(p) == {"id", "name", "revision", "ready"} for p in catalog["profiles"])
     assert request("/events?cursor=0&cursor=1")[0] == 400
     assert request("/events?cursor=0&limit=101")[0] == 400

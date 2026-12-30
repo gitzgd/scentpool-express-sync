@@ -679,13 +679,13 @@ def main() -> None:
                 },
             )
         fulfillment_profiles_test.configure(legacy_db, {"admin": {"id": 1, "role": "admin"}})
-        batch_preview = legacy_db.preview_shipping_batch({"id": 99, "role": "admin"}, {"q": "BATCH-"}, profile_id="banna")
+        batch_preview = legacy_db.preview_shipping_batch({"id": 99, "role": "admin"}, {"q": "BATCH-"}, profile_id="kunming")
         assert len(batch_preview["eligible"]) == 50 and batch_preview["eligible_count"] == 51
         large_batch = legacy_db.create_shipping_batch(
             {"id": 1, "role": "admin"},
-            [{"id": row["id"], "express_company": "圆通"} for row in batch_preview["eligible"]],
+            [{"id": row["id"], "express_company": "中通"} for row in batch_preview["eligible"]],
             {"q": "BATCH-"},
-            selection_mode="all_matching", preview_fingerprint=batch_preview["preview_fingerprint"], profile_id="banna",
+            selection_mode="all_matching", preview_fingerprint=batch_preview["preview_fingerprint"], profile_id="kunming",
         )
         assert large_batch["batch"]["total_count"] == 51
         failed_job = legacy_db.claim_next_shipping_job()
@@ -920,12 +920,7 @@ def main() -> None:
         assert body["settings"]["partner_authorized"] is True
         assert "partner_key" not in body["settings"]
         assert body["settings"]["partner_key_masked"]
-        assert body["settings"]["carrier_settings"]["圆通"]["thirdTemplateURL"] == (
-            "https://cloudprint.cainiao.com/template/standard/850338"
-        )
-        assert body["settings"]["carrier_settings"]["圆通"]["thirdCustomTemplateUrl"] == (
-            "https://cloudprint.cainiao.com/template/customArea/77205369"
-        )
+        assert "圆通" not in body["settings"]["carrier_settings"]
 
         assert body["settings"]["carrier_settings"]["京东"]["thirdTemplateURL"] == ""
         assert body["settings"]["carrier_settings"]["顺丰"]["thirdTemplateURL"] == ""
@@ -1139,12 +1134,12 @@ def main() -> None:
                 "sender_mobile": "13900139000",
                 "sender_address": "云南省昆明市测试路1号",
                 "sender_company": "万物香铺",
-                "default_company": "圆通",
+                "default_company": "中通",
                 "cargo_name": "香氛商品",
                 "pay_type": "MONTHLY",
                 "print_mode": "PDF",
                 "carrier_settings": {
-                    "圆通": {"tbNet": "测试网点,001", "expType": "标准快递"},
+                    "中通": {"tbNet": "测试网点,001", "expType": "标准快递"},
                     "京东": {"tbNet": "", "expType": "标准快递"},
                     "顺丰": {"tbNet": "", "expType": "顺丰标快"},
                 },
@@ -1152,26 +1147,21 @@ def main() -> None:
         )
         assert status == 200, body
         assert body["settings"]["sender_name"] == "总部"
-        server.DB.save_label_branches([{"kuaidicom": "yuantong", "branchAccounts": [
+        server.DB.save_label_branches([{"kuaidicom": "zhongtong", "branchAccounts": [
             {"tbNet": "测试网点,001", "quantity": 999}]}])
         current_settings = server.DB.get_shipping_settings()
         server.DB.save_fulfillment_profile({"role": "admin"}, {**current_settings,
-            "id": "banna", "name": "合成版纳", "tbNet": "测试网点,001",
-            "third_template_url": current_settings["carrier_settings"]["圆通"]["thirdTemplateURL"],
-            "third_custom_template_url": current_settings["carrier_settings"]["圆通"]["thirdCustomTemplateUrl"]})
-        assert body["settings"]["carrier_settings"]["圆通"]["thirdTemplateURL"] == (
-            "https://cloudprint.cainiao.com/template/standard/850338"
-        )
-        assert body["settings"]["carrier_settings"]["圆通"]["thirdCustomTemplateUrl"] == (
-            "https://cloudprint.cainiao.com/template/customArea/77205369"
-        )
+            "id": "kunming", "name": "合成昆明", "tbNet": "测试网点,001",
+            "third_template_url": "https://cloudprint.cainiao.com/template/standard/SYNTHETIC-ZTO",
+            "third_custom_template_url": ""})
+        assert "圆通" not in body["settings"]["carrier_settings"]
 
         status, body = request(
             admin,
             base,
             "POST",
             "/api/admin/shipping-batches/preview",
-            {"filters": {"q": "ORDER-SMOKE-001", "status": "待处理"}, "profile_id": "banna"},
+            {"filters": {"q": "ORDER-SMOKE-001", "status": "待处理"}, "profile_id": "kunming"},
         )
         assert status == 200, body
         assert len(body["preview"]["eligible"]) == 1
@@ -1180,6 +1170,14 @@ def main() -> None:
         status, missing_profile = request(admin, base, "POST", "/api/admin/shipping-batches",
             {"shipments": [{"id": shipment_id}], "preview_fingerprint": booking_fingerprint})
         assert status == 409 and "手动选择" in missing_profile["error"], missing_profile
+        for method, path, params in [
+            ("PUT", "fulfillment-profiles", {"id": "banna"}),
+            ("POST", "shipping-batches/preview", {"profile_id": "banna"}),
+            ("POST", "shipping-batches", {"profile_id": "banna", "shipments": [{"id": shipment_id}],
+                                        "preview_fingerprint": booking_fingerprint}),
+        ]:
+            status, error = request(admin, base, method, "/api/admin/" + path, params)
+            assert status == 409 and "版纳圆通已停用" in error["error"], error
 
         status, body = request(
             admin,
@@ -1188,8 +1186,8 @@ def main() -> None:
             "/api/admin/shipping-batches",
             {
                 "filters": {"q": "ORDER-SMOKE-001", "status": "待处理"},
-                "shipments": [{"id": shipment_id, "express_company": "圆通"}],
-                "profile_id": "banna", "preview_fingerprint": booking_fingerprint,
+                "shipments": [{"id": shipment_id, "express_company": "中通"}],
+                "profile_id": "kunming", "preview_fingerprint": booking_fingerprint,
             },
         )
         assert status == 202, body
@@ -1471,10 +1469,10 @@ def main() -> None:
         assert body["shipment"]["status"] == "待处理"
         assert body["shipment"]["booking_status"] == "已取消"
         assert body["shipment"]["tracking_no"] == ""
-        assert body["shipment"]["express_company"] == "圆通"
+        assert body["shipment"]["express_company"] == "中通"
 
         rebook_preview = server.DB.preview_shipping_batch({"role": "admin"},
-            {"q": "ORDER-SMOKE-001", "status": "待处理"}, profile_id="banna")
+            {"q": "ORDER-SMOKE-001", "status": "待处理"}, profile_id="kunming")
         status, rebook_body = request(
             admin,
             base,
@@ -1482,8 +1480,8 @@ def main() -> None:
             "/api/admin/shipping-batches",
             {
                 "filters": {"q": "ORDER-SMOKE-001", "status": "待处理"},
-                "shipments": [{"id": shipment_id, "express_company": "圆通"}],
-                "profile_id": "banna", "preview_fingerprint": rebook_preview["preview_fingerprint"],
+                "shipments": [{"id": shipment_id, "express_company": "中通"}],
+                "profile_id": "kunming", "preview_fingerprint": rebook_preview["preview_fingerprint"],
             },
         )
         assert status == 202, rebook_body

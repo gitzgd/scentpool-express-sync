@@ -69,6 +69,8 @@ const state = {
 };
 
 const EXPRESS_COMPANIES = ["圆通", "京东", "顺丰", "中通"];
+const LABEL_COMPANIES = EXPRESS_COMPANIES.filter(company => company !== "圆通");
+const ACTIVE_PROFILES = [["kunming", "昆明中台发货", "中通"], ["kunming_sf", "昆明中台顺丰", "顺丰"]];
 const DEFAULT_EXPRESS_COMPANY = "圆通";
 const CATEGORY_COLOR_COUNT = 10;
 const SHIPMENT_PAGE_SIZE = 50;
@@ -2513,7 +2515,7 @@ function renderShippingBatchPreview() {
           <label for="batchProfile">本批次从哪里发货</label>
           <select class="select" id="batchProfile">
             <option value="" ${!preview.profile ? "selected" : ""}>请选择发货方案（必选）</option>
-            ${(state.shippingSettings?.fulfillment_profiles || []).map(p => `<option value="${escapeHtml(p.id)}" ${preview.profile?.id === p.id ? "selected" : ""}>${escapeHtml(p.name)} · ${escapeHtml(p.express_company)}${p.id === "kunming_sf" && !p.third_template_url ? "（待配置模板）" : ""}</option>`).join("")}
+            ${(state.shippingSettings?.fulfillment_profiles || []).filter(p => ACTIVE_PROFILES.some(([id,,company]) => p.id === id && p.express_company === company)).map(p => `<option value="${escapeHtml(p.id)}" ${preview.profile?.id === p.id ? "selected" : ""}>${escapeHtml(p.name)} · ${escapeHtml(p.express_company)}${p.id === "kunming_sf" && !p.third_template_url ? "（待配置模板）" : ""}</option>`).join("")}
           </select>
         </div>
         <div class="inline-actions batch-selection-actions">
@@ -3915,11 +3917,11 @@ function branchBalanceLabel(branch) {
 function renderFulfillmentSettings(settings) {
   const saved = settings.fulfillment_profiles || [];
   return `<section class="panel panel-pad fulfillment-settings"><div class="section-title"><div><h2>发货方案</h2><p class="muted">地址可随时编辑，仅影响新提交的批次。已排队、失败重试和已生成面单保留原信息。门店归属不变。</p></div></div>
-    <div class="notice">每次打单必须手动选择方案，不设默认。三个方案共用现有菜鸟授权，地址、网点和模板独立保存；菜鸟地址不会自动覆盖这里。当前仅下载 PDF 后本地打印。</div>
-    <div class="fulfillment-profile-grid">${[["banna", "版纳门店发货", "圆通"], ["kunming", "昆明中台发货", "中通"], ["kunming_sf", "昆明中台顺丰", "顺丰"]].map(([id, name, company]) => {
+    <div class="notice">普通打单请手动选择昆明中通或昆明顺丰。两个方案共用现有菜鸟授权，地址、网点和模板独立保存；菜鸟地址不会自动覆盖这里。当前仅下载 PDF 后本地打印。</div>
+    <div class="fulfillment-profile-grid">${ACTIVE_PROFILES.map(([id, name, company]) => {
       const existing = saved.find(p => p.id === id);
       const carrier = settings.carrier_settings?.[company] || {};
-      const origin = id === "kunming_sf" ? (saved.find(p => p.id === "kunming") || {}) : id === "banna" ? settings : {};
+      const origin = id === "kunming_sf" ? (saved.find(p => p.id === "kunming") || {}) : {};
       const p = existing || {id, name, express_company: company,
         sender_name: origin.sender_name || "", sender_mobile: origin.sender_mobile || "",
         sender_address: origin.sender_address || "", sender_company: origin.sender_company || settings.sender_company || "",
@@ -3977,12 +3979,6 @@ async function renderShippingSettings() {
   const config = state.shippingConfig || {};
   const carrierSettings = settings.carrier_settings || {};
   const branchOptions = settings.branch_options || [];
-  const defaultTemplateUrls = {
-    "圆通": "https://cloudprint.cainiao.com/template/standard/850338",
-  };
-  const defaultCustomTemplateUrls = {
-    "圆通": "https://cloudprint.cainiao.com/template/customArea/77205369",
-  };
   const branchSelect = (company) => {
     const current = carrierSettings[company]?.tbNet || "";
     const options = branchOptions.filter((item) => item.company === company);
@@ -4017,7 +4013,7 @@ async function renderShippingSettings() {
           </div>
           <div class="field">
             <label for="defaultCompany">默认快递公司</label>
-            <select class="select" id="defaultCompany" name="default_company">${expressCompanyOptions(settings.default_company || DEFAULT_EXPRESS_COMPANY)}</select>
+            <select class="select" id="defaultCompany" name="default_company"><option value="">不设置新默认</option>${LABEL_COMPANIES.map(company => `<option ${company === settings.default_company ? "selected" : ""}>${company}</option>`).join("")}</select>
           </div>
           <div class="field">
             <label for="cargoName">物品名称</label>
@@ -4050,21 +4046,21 @@ async function renderShippingSettings() {
     <section class="panel panel-pad label-carrier-settings">
       <div class="section-title"><div><h2>快递公司与授权网点</h2><div class="muted mini">每家公司选择菜鸟授权网点和默认产品类型。</div></div></div>
       <div class="carrier-setting-grid">
-        ${EXPRESS_COMPANIES.map((company) => `
+        ${LABEL_COMPANIES.map((company) => `
           <div class="carrier-setting-row">
             <strong>${company}</strong>
             ${branchSelect(company)}
             <input class="input" data-carrier-exp="${company}" value="${escapeHtml(carrierSettings[company]?.expType || (company === "顺丰" ? "顺丰标快" : "标准快递"))}" aria-label="${company}产品类型" />
             <div class="carrier-template-inputs">
-              <input class="input" data-carrier-template="${company}" value="${escapeHtml(carrierSettings[company]?.thirdTemplateURL || defaultTemplateUrls[company] || "")}" placeholder="菜鸟一联单模板 URL" aria-label="${company}菜鸟一联单模板 URL" />
-              <input class="input" data-carrier-custom-template="${company}" value="${escapeHtml(carrierSettings[company]?.thirdCustomTemplateUrl || defaultCustomTemplateUrls[company] || "")}" placeholder="菜鸟货物自定义区模板 URL" aria-label="${company}菜鸟货物自定义区模板 URL" />
+              <input class="input" data-carrier-template="${company}" value="${escapeHtml(carrierSettings[company]?.thirdTemplateURL || "")}" placeholder="菜鸟一联单模板 URL" aria-label="${company}菜鸟一联单模板 URL" />
+              <input class="input" data-carrier-custom-template="${company}" value="${escapeHtml(carrierSettings[company]?.thirdCustomTemplateUrl || "")}" placeholder="菜鸟货物自定义区模板 URL" aria-label="${company}菜鸟货物自定义区模板 URL" />
             </div>
           </div>
         `).join("")}
       </div>
     </section>
     <section class="panel panel-pad label-print-settings">
-      <div class="section-title"><div><h2>面单打印</h2><div class="muted mini">圆通已配置菜鸟一联单模板；菜鸟授权返回 PDF，快递100云打印需要云打印设备码。</div></div></div>
+      <div class="section-title"><div><h2>面单打印</h2><div class="muted mini">菜鸟授权返回 PDF，快递100云打印需要云打印设备码。</div></div></div>
       <div class="form-grid">
         <div class="field"><label for="printMode">打印方式</label><select class="select" id="printMode" name="print_mode"><option value="PDF" ${settings.print_mode !== "CLOUD" ? "selected" : ""}>菜鸟 PDF 面单</option><option value="CLOUD" ${settings.print_mode === "CLOUD" ? "selected" : ""}>快递100云打印</option></select></div>
         <div class="field"><label for="printerSiid">云打印设备码 siid</label><input class="input" id="printerSiid" name="printer_siid" value="${escapeHtml(settings.printer_siid || "")}" /></div>
@@ -4084,7 +4080,7 @@ async function renderShippingSettings() {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const carrier_settings = {};
-    EXPRESS_COMPANIES.forEach((company) => {
+    LABEL_COMPANIES.forEach((company) => {
       carrier_settings[company] = {
         tbNet: document.querySelector(`[data-carrier-branch="${company}"]`)?.value || "",
         expType: document.querySelector(`[data-carrier-exp="${company}"]`)?.value.trim() || (company === "顺丰" ? "顺丰标快" : "标准快递"),

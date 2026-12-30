@@ -196,30 +196,30 @@ async function main() {
   }
   {
     const h = harness(), handlers = {}, select = h.element(), submit = h.element();
-    select.value = "banna";
+    select.value = "kunming_sf";
     select.addEventListener = (name, fn) => { handlers[name] = fn; };
     h.document.getElementById = id => id === "batchProfile" ? select : id === "createShippingBatch" ? submit : null;
     let resolve;
     h.context.fetch = (_url, options) => {
-      assert.equal(JSON.parse(options.body).profile_id, "banna");
+      assert.equal(JSON.parse(options.body).profile_id, "kunming_sf");
       return new Promise(done => { resolve = done; });
     };
     h.document.querySelectorAll = selector => selector.includes("#shippingBatchPreviewHost") ? [select, submit] : [];
     h.run('state.batchProfileId="kunming"; state.batchSelectAll=true; state.batchSelectedIds=[1]; state.batchCompanyOverrides={1:"中通"}; updateBatchPreviewUi=()=>{}; bindAdmin()');
     const change = handlers.change({currentTarget:select});
     assert.equal(select.disabled,true); assert.equal(submit.disabled,true);
-    resolve(response({preview:{eligible:[],profile:{id:"banna"}}}));
+    resolve(response({preview:{eligible:[],profile:{id:"kunming_sf"}}}));
     await change;
     assert.equal(h.run('state.batchSelectAll'),true);
     assert.equal(h.run('state.batchSelectedIds.length'),1);
     assert.equal(h.run('Object.keys(state.batchCompanyOverrides).length'),0);
-    assert.equal(h.run('state.batchProfileId'),"banna");
+    assert.equal(h.run('state.batchProfileId'),"kunming_sf");
     assert.equal(h.run('state.batchPreviewLoading'),false);
   }
   {
     const h = harness(), requests = [];
     h.run('state.batchProfileId=""; state.batchSelectAll=false; state.batchSelectedIds=[1,52]; state.batchPreviewPage=2; state.batchKnownTypes={1:"sale",52:"resend"}; state.batchKnownCompanies={1:"圆通",52:"圆通"}; state.batchFilters={q:"合成",store_id:"2"};');
-    for (const [profile, company] of [["kunming","中通"],["kunming_sf","顺丰"],["banna","圆通"],["",null]]) {
+    for (const [profile, company] of [["kunming","中通"],["kunming_sf","顺丰"],["",null]]) {
       h.context.fetch = async (_url, options) => {
         const body = JSON.parse(options.body); requests.push(body);
         assert.equal(body.page,2); assert.equal(body.profile_id,profile);
@@ -235,6 +235,10 @@ async function main() {
       assert.match(h.run('renderShippingBatchPreview()'),/确认提交 2 单/);
     }
     assert.equal(requests.every(item=>item.filters.q==="合成" && item.filters.store_id==="2"),true);
+    h.run('state.shippingSettings={fulfillment_profiles:[{id:"banna",name:"旧站点",express_company:"圆通"},{id:"kunming",name:"中台",express_company:"中通"}]}');
+    assert.doesNotMatch(h.run('renderShippingBatchPreview()'),/value="banna"|旧站点/);
+    assert.match(h.run('renderShippingBatchPreview()'),/value="kunming"/);
+    assert.doesNotMatch(h.run('renderFulfillmentSettings(state.shippingSettings)'),/data-profile-form="banna"|旧站点/);
     h.run('state.batchSelectedIds=[]');
     await h.run('loadShippingBatchPreview(state.batchFilters,{reset:false,profileId:""})');
     assert.equal(h.run('state.batchSelectedIds.length'),0); // Never silently reselect a cleared batch.

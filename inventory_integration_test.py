@@ -126,11 +126,10 @@ class IntegrationTests(unittest.TestCase):
         self.error(409, lambda: self.db.update_shipment_items(sid, admin, payload))
         self.error(409, lambda: api.confirm_physical(self.db, sid, admin, self.db.get_shipment(sid,admin)["label_version"]))
         selected = [{"id":x["id"]} for x in (restock,channel,ordinary)]
-        preview = self.db.preview_shipping_batch(admin, {}, profile_id="banna")
-        self.assertEqual(preview["excluded_count"], 2)
+        self.error(409, lambda: self.db.preview_shipping_batch(admin, {}, profile_id="banna"))
+        preview = self.db.preview_shipping_batch(admin, {}, profile_id="kunming")
         self.error(409, lambda: self.db.create_shipping_batch(admin, selected, {}, profile_id="banna",
             preview_fingerprint=preview["preview_fingerprint"]))
-        preview = self.db.preview_shipping_batch(admin, {}, profile_id="kunming")
         self.assertEqual(preview["eligible_count"], 3)
         self.assertEqual(preview["type_counts"]["inventory_channel"], 1)
         self.db.create_shipping_batch(admin, selected, {}, profile_id="kunming", preview_fingerprint=preview["preview_fingerprint"])
@@ -262,6 +261,12 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(after["tracking_status"], "已收货")
         self.assertEqual(after["physical_shipped_at"], sent[0]["physical_shipped_at"])
         self.assertEqual(self.next_page(before)["events"][0]["shipment"]["tracking_status"], "已收货")
+
+    def test_driver_old_store_name(self):
+        dispatch, plan = self.local_plan("kunming", "昆明店")
+        api.create_plan(self.db, plan)
+        sid = api.create_dispatch(self.db, dispatch)["id"]
+        self.assertTrue(api.admin_task(self.db, sid, self.users["admin"])["can_huolala"])
 
     def test_driver_only_kunming_and_never_after_booking(self):
         admin = self.users["admin"]

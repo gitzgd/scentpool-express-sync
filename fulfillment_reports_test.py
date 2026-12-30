@@ -58,8 +58,11 @@ def shipment(db, users, code, channel="kunming", *, user="store", day="2026-10-0
                 "store_order_no":code,"recipient_name":"PRIVATE-RECIPIENT","phone":"13800000000",
                 "address":"PRIVATE-ADDRESS","items":[{"barcode":"DEMO-PRODUCT","quantity":quantity}]}
         row=db.create_shipment(users[user],data)
-        book(db,users,row,channel); job=db.claim_next_shipping_job()
+        book(db,users,row,"kunming" if channel=="banna" else channel); job=db.claim_next_shipping_job()
         db.complete_shipping_job(job["batch_item_id"],{"success":True,"tracking_no":"SYNTHETIC-"+code,"task_id":"SYNTHETIC-TASK-"+code})
+        if channel=="banna":
+            from fulfillment_profiles_test import historical_banna
+            historical_banna(db, row["id"])
     return row,job
 
 
@@ -122,8 +125,8 @@ def main():
         assert read_report(db,users["admin"],{**RANGE,"channel":"kunming"})["summary"]["orders"]==0
     with tempfile.TemporaryDirectory(prefix="fulfillment-reports-test-") as directory:
         db=Database(str(Path(directory)/"synthetic.db"));users=seed(db);configure(db,users)
-        a,job=shipment(db,users,"K1")
-        b,_=shipment(db,users,"B1","banna",quantity=2,day="2026-10-09")
+        a,job=shipment(db,users,"K1","banna")
+        b,_=shipment(db,users,"B1","kunming",quantity=2,day="2026-10-09")
         shipment(db,users,"OTHER","banna",user="other",quantity=4)
         shipment(db,users,"COOP",user="team",quantity=1,special=True)
         report=lambda **kw:assert_reference(db,users["admin"],{**RANGE,**kw})
@@ -151,24 +154,28 @@ def main():
         expect_error(lambda:read_report(db,users["store"],{**RANGE,"store_id":users["other"]["store_id"]}),403)
         # Reprint and a provider rejection do not change reporting; only a confirmed cancellation does.
         db.mark_label_reprint(a["id"])
+        assert db.booking_for_cancel(a["id"])["label_cancel_param"]["partnerKey"]=="OLD-YTO-TEST"
+        from inventory_integration import read_events
+        assert any(e["shipment"]["channel"]=="banna" for e in read_events(db,"0","100")["events"])
         assert report()["summary"]["orders"]==4
         revision=db.get_shipment(a["id"],users["admin"])["tracking_revision"]
         db.mark_booking_cancelled(a["id"])
         assert report()["summary"]["product_quantity"]==7
-        assert report(channel="kunming")["summary"]["orders"]==1
+        assert report(channel="banna")["summary"]["orders"]==1
         expect_error(lambda:db.apply_tracking_result(a["id"],{"tracking_status":"已签收","is_signed":True},expected_revision=revision),409)
         assert db.apply_label_print_callback("SYNTHETIC-TASK-K1","synthetic late print",{"status":"200"})["ignored"]
         assert report()["summary"]["orders"]==3
         db.update_shipment_items(a["id"],users["store"],{"items":[{"barcode":"DEMO-PRODUCT","quantity":5}]})
         with patch("database.now_text",return_value="2026-10-10T12:00:00+08:00"):
-            book(db,users,a,"banna");retry=db.claim_next_shipping_job()
+            book(db,users,a,"kunming");retry=db.claim_next_shipping_job()
             db.complete_shipping_job(retry["batch_item_id"],{"success":False,"error":"SYNTHETIC FAILURE"})
             assert report()["summary"]["orders"]==3
             db.retry_shipping_batch(retry["batch_id"]);retry=db.claim_next_shipping_job()
             db.complete_shipping_job(retry["batch_item_id"],{"success":True,"tracking_no":"SYNTHETIC-NEW","task_id":"NEW"})
-        assert report(channel="banna")["summary"]["product_quantity"]==11
+        assert report(channel="kunming")["summary"]["product_quantity"]==8
+        assert report(channel="banna")["summary"]["product_quantity"]==4
         assert report(date_to="2026-10-08")["summary"]["product_quantity"]==5
-        assert report()["daily"][-1]["banna_product_quantity"]==5
+        assert report()["daily"][-1]["kunming_product_quantity"]==5
         # Duplicate successful evidence for same current request must not duplicate items.
         with db.connect() as conn:
             batch_id=conn.execute("INSERT INTO shipping_batches(created_by,pickup_day,pickup_start_time,pickup_end_time,total_count,created_at,updated_at) VALUES (?,'','','',1,'x','x')",(users["admin"]["id"],)).lastrowid
@@ -176,13 +183,13 @@ def main():
         assert report()["summary"]["orders"]==4
         # Conflicting origins are excluded, not guessed from a carrier or a display name.
         with db.connect() as conn:
-            conn.execute("UPDATE shipping_batch_items SET settings_snapshot_json=? WHERE batch_id=?",(json.dumps({"profile_id":"kunming"}),batch_id))
+            conn.execute("UPDATE shipping_batch_items SET settings_snapshot_json=? WHERE batch_id=?",(json.dumps({"profile_id":"banna"}),batch_id))
         assert report()["summary"]["orders"]==3 and report()["quality"]["unknown_channel"]==1
         with db.connect() as conn:
             conn.execute("UPDATE shipping_batch_items SET settings_snapshot_json='{}' WHERE batch_id=?",(batch_id,))
         assert report()["quality"]["unknown_channel"]==1
         with db.connect() as conn:
-            conn.execute("UPDATE shipping_batch_items SET settings_snapshot_json=? WHERE batch_id=?",(json.dumps({"profile_id":"banna"}),batch_id))
+            conn.execute("UPDATE shipping_batch_items SET settings_snapshot_json=? WHERE batch_id=?",(json.dumps({"profile_id":"kunming"}),batch_id))
             # Existing snapshots remain statistical truth after catalog changes.
             conn.execute("UPDATE shipment_items SET product_name='历史别名' WHERE shipment_id=?",(b["id"],))
         db.upsert_product({"barcode":"DEMO-PRODUCT","name":"NEW-CATALOG-NAME","category":"新分类","price":"2.00"})

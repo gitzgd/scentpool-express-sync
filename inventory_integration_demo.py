@@ -80,8 +80,11 @@ def main():
         examples = []
         for index, profile in enumerate(("banna", "kunming", "kunming_sf"), 1):
             row = order(db, users, f"INVENTORY-E2E-{index}")
-            book(db, users, row, profile)
+            book(db, users, row, "kunming" if profile == "banna" else profile)
             complete_one(db)
+            if profile == "banna":
+                from fulfillment_profiles_test import historical_banna
+                historical_banna(db, row["id"])
             examples.append({"id": row["id"], "profile_id": profile})
         # One explicit reference-only fixture. No historical production import.
         with db.connect() as conn:
