@@ -152,7 +152,7 @@ def main():
         db.update_shipment_items(resend["id"], users["store"], {"items": payload()["items"]})
         from fulfillment_profiles_test import configure, book
         configure(db, users)
-        book(db, users, resend, "banna")
+        book(db, users, resend, "kunming")
         expect_error(lambda: db.update_shipment_items(resend["id"], users["store"], {"items": payload()["items"]}), 409)
         expect_error(lambda: db.update_shipment_context(resend["id"], users["store"], {"internal_note": "locked"}), 409)
         for row in (resend, exchange, cooperation):
