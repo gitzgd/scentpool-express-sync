@@ -333,6 +333,8 @@ window.ReceiptEntry = (() => {
     if (matchMedia("(pointer:fine)").matches) input.focus({preventScroll:true});
     return {
       selectedGifts,
+      hasDraft: () => scans.length || selectedGifts().length || input.value.trim(),
+      working: () => locked || processingPhoto || pending || !camera.hidden,
       busy: () => locked || processingPhoto || pending || !camera.hidden || unresolved || Boolean(input.value.trim()),
       lock(value) { locked = value; root.inert = value; extras.inert=value || pending; },
       selection() {

@@ -53,6 +53,53 @@ class ReceiptChecks(unittest.TestCase):
             )
             provider.assert_not_called()
 
+    def test_relay(self):
+        req = Mock(headers=Message())
+        req.headers["Content-Type"] = "image/jpeg"
+        req.read_request_body.return_value = b"\xff\xd8test"
+        with patch.dict(os.environ, {"SCENTPOOL_OCR_HTTPS_HOST": "reader.example",
+                                    "SCENTPOOL_OCR_TOKEN": "test-only"}), patch.object(
+                receipt_photo.http.client, "HTTPSConnection") as client:
+            with self.assertRaises(AppError):
+                receipt_photo.detect(self.users["other"], req)
+            client.assert_not_called()
+            response = client.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"sn":"' + FIRST.encode() + b'"}'
+            self.assertEqual(receipt_photo.detect(self.user, req), {"sn": FIRST})
+            client.assert_called_once_with("reader.example", timeout=18)
+            client.return_value.request.assert_called_once_with(
+                "POST", "/express-lab/receipt-read", body=b"\xff\xd8test",
+                headers={"Content-Type":"image/jpeg", "Authorization":"Bearer test-only"})
+            response.status = 302
+            with self.assertRaises(AppError):
+                receipt_photo.detect(self.user, req)
+
+    def test_release(self):
+        import json
+        settings = {"SCENTPOOL_POSPAL_ROUTES": json.dumps({
+            str(self.user["store_id"]): {"profile": "chain", "accounts": ["example"]}}),
+            "SCENTPOOL_OCR_TOKEN": "c"*64, "SCENTPOOL_OCR_HTTPS_HOST": "reader.example",
+            "SCENTPOOL_POSPAL_CHAIN_APP_ID": "test", "SCENTPOOL_POSPAL_CHAIN_APP_KEY": "test"}
+        with patch.dict(os.environ, {"SCENTPOOL_RECEIPT_CONFIG": json.dumps(settings)}, clear=True):
+            sales.load_release_config()
+            self.assertTrue(sales.enabled(self.user))
+            self.assertFalse(sales.enabled(self.users["other"]))
+            os.environ["SCENTPOOL_RECEIPT_CONFIG"] = "broken"
+            sales.load_release_config()
+            self.assertFalse(sales.enabled(self.user))
+
+    def test_backup(self):
+        from inventory_backup import before_receipts, verify_counts
+        self.assertIsNone(before_receipts(self.db))
+        with self.db.connect() as conn:
+            conn.execute("DROP TABLE receipt_allocations")
+        baseline = before_receipts(self.db)
+        self.assertIsNotNone(baseline)
+        self.db.initialize()
+        verify_counts(self.db, baseline)
+        self.assertIsNone(before_receipts(self.db))
+
     def test_reader(self):
         req = Mock(headers=Message())
         req.headers["Content-Type"] = "image/jpeg"

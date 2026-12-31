@@ -1928,8 +1928,11 @@ def main() -> None:
     SESSION_SECURE = env_flag("SCENTPOOL_SESSION_SECURE") or production
     DB = Database(args.db)
     if production:
-        from inventory_backup import before_plans, verify_counts
+        pospal_receipts.load_release_config()
+        from inventory_backup import before_plans, before_receipts, verify_counts
         baseline = before_plans(DB)
+        if baseline is None:
+            baseline = before_receipts(DB)
     DB.initialize(
         args.products,
         production=production,

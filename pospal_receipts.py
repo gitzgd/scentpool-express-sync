@@ -16,7 +16,7 @@ from database import AppError
 
 MAX_RECEIPTS = 8
 MAX_ROWS = 100
-FEE_NAMES = {"运费", "快递费", "邮费", "手串类目电镀换新维修费", "吊坠类电镀换新维修费"}
+FEE_NAMES = {"10元邮费", "运费", "快递费", "邮费", "手串类目电镀换新维修费", "吊坠类电镀换新维修费"}
 _slots = threading.BoundedSemaphore(2)
 _recent = deque()
 _lock = threading.Lock()
@@ -94,6 +94,31 @@ def _credentials(prefix):
         os.environ.get("SCENTPOOL_POSPAL_" + prefix + key, "").strip()
         for key in ("APP_ID", "APP_KEY")
     )
+
+
+def load_release_config():
+    """Load one atomic production setting. Invalid configuration keeps manual entry available."""
+    raw = os.environ.get("SCENTPOOL_RECEIPT_CONFIG")
+    if raw is None:
+        return
+    required = {"SCENTPOOL_POSPAL_CHAIN_APP_ID", "SCENTPOOL_POSPAL_CHAIN_APP_KEY",
+                "SCENTPOOL_POSPAL_ROUTES", "SCENTPOOL_OCR_HTTPS_HOST", "SCENTPOOL_OCR_TOKEN"}
+    try:
+        values = json.loads(raw)
+        if (not isinstance(values, dict) or set(values) != required or
+                not all(isinstance(v, str) and v.strip() for v in values.values()) or
+                not re.fullmatch(r"[0-9a-f]{64}", values["SCENTPOOL_OCR_TOKEN"]) or
+                not re.fullmatch(r"[a-z0-9.-]+", values["SCENTPOOL_OCR_HTTPS_HOST"])):
+            raise ValueError()
+        os.environ["SCENTPOOL_POSPAL_ROUTES"] = values["SCENTPOOL_POSPAL_ROUTES"]
+        routes = _routes()
+        if not routes or any(prefix != "CHAIN_" for prefix, _ in routes.values()):
+            raise ValueError()
+        os.environ.update(values)
+        print("RECEIPT_ROUTES_READY", len(routes), flush=True)
+    except (AppError, ValueError, TypeError, RecursionError):
+        os.environ["SCENTPOOL_POSPAL_ROUTES"] = "{}"
+        print("RECEIPT_CONFIG_INVALID_MANUAL_ONLY", flush=True)
 
 
 def _accounts(user):
@@ -396,7 +421,8 @@ def available(conn, store_id, account, ticket):
         (account, ticket["uid"], ticket["sn"]),
     ).fetchall()
     if conn.execute(
-        "SELECT 1 FROM shipments WHERE store_id=? AND store_order_no=? LIMIT 1",
+        """SELECT 1 FROM shipments WHERE store_id=?
+           AND trim(store_order_no, ' :：')=? LIMIT 1""",
         (store_id, ticket["sn"]),
     ).fetchone():
         raise AppError("已有使用该流水号的人工订单，请先核对原订单。", 409)

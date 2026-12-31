@@ -14,6 +14,7 @@ const state = {
   statuses: ["待处理", "已发货", "已签收", "异常", "已取消"],
   returnStatuses: ["待查询", "运输中", "已签收", "异常", "已取消"],
   submitItems: [{ category: "", barcode: "", quantity: 1 }],
+  manualFor: null,
   submitDraft: { store_id: "", recipient_name: "", phone: "", address: "", store_order_no: "", remark: "" },
   returnItems: [{ category: "", barcode: "", quantity: 1 }],
   returnDraft: { store_id: "", tracking_no: "", sender_phone: "", remark: "" },
@@ -638,7 +639,7 @@ async function apiRequest(path, options = {}) {
   if (!response.ok) {
     if (response.status === 401 && location.pathname !== "/login") {
       invalidatePage({ clearIdentity: true });
-      state.user = null;
+      state.manualFor = null; state.user = null;
       navigate("/login");
     }
     const message = typeof data === "object" && data ? data.error : data;
@@ -764,7 +765,7 @@ async function loadMe() {
     state.user = data.user;
   } catch {
     if (epoch !== pageEpoch) return;
-    state.user = null;
+    state.manualFor = null; state.user = null;
   }
 }
 
@@ -1479,8 +1480,13 @@ async function renderSubmit() {
   bindSubmit();
   if (state.user.receipt_scan) {
     const form=document.getElementById("shipmentForm");
-    form.closest(".grid-2").style.visibility="hidden";
-    void mountReceipts(form);
+    if (state.manualFor === state.user.id && state.manualFor != null) {
+      form.dataset.manual = "1";
+      addIntakeSwitch(form, true);
+    } else {
+      form.closest(".grid-2").style.visibility="hidden";
+      void mountReceipts(form);
+    }
   }
   void loadSubmitRecent(currentView);
 }
@@ -1630,6 +1636,29 @@ function bindSubmitItems() {
   });
 }
 
+function addIntakeSwitch(form, manual) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn secondary";
+  btn.textContent = manual ? "返回小票查单" : "改用手工填写";
+  btn.style.minHeight = "42px";
+  btn.onclick = () => {
+    if (!form.isConnected || busyOperations.has(form.querySelector('[type="submit"]'))) return;
+    const rec = form.receipts;
+    if (rec?.working()) return;
+    if (rec?.hasDraft() && !confirm("改用手工填写将清除小票和加赠，收件信息会保留。继续吗？")) return;
+    if (manual && (form.querySelector("#store_order_no")?.value.trim() || state.submitItems.some(x=>x.barcode)) &&
+        !confirm("返回查单将清除手填单号和货品，收件信息会保留。继续吗？")) return;
+    captureSubmitDraft();
+    state.submitItems = [{ category: "", barcode: "", quantity: 1 }];
+    state.submitDraft.store_order_no = "";
+    state.manualFor = manual ? null : state.user.id;
+    void renderSubmit();
+  };
+  if (manual) form.prepend(btn);
+  else form.querySelector(".receipt-entry").append(btn);
+}
+
 let receiptAssets;
 async function mountReceipts(form) {
   try {
@@ -1637,25 +1666,23 @@ async function mountReceipts(form) {
       const styles = new Promise((resolve, reject) => {
         const css = document.createElement("link");
         css.rel = "stylesheet";
-        css.href = "/static/receipts.css?v=gifts1";
+        css.href = "/static/receipts.css?v=entry2";
         css.onload = resolve;
         css.onerror = () => { css.remove(); reject(new Error("小票样式未加载")); };
         document.head.append(css);
       });
-      receiptAssets = Promise.all([styles, import("/static/receipts.js?v=gifts1")]);
+      receiptAssets = Promise.all([styles, import("/static/receipts.js?v=entry2")]);
     }
     await receiptAssets;
-    if (form.isConnected && state.user?.receipt_scan) form.receipts = window.ReceiptEntry.mount(form, Boolean(state.user.receipt_photo), state.productsGrouped?.["赠品"] || []);
+    if (form.isConnected && state.user?.receipt_scan) {
+      form.receipts = window.ReceiptEntry.mount(form, Boolean(state.user.receipt_photo), state.productsGrouped?.["赠品"] || []);
+      addIntakeSwitch(form, false);
+    }
   } catch {
     receiptAssets = null;
     if (form.isConnected) {
-      form.replaceChildren();
-      const retry = document.createElement("button");
-      retry.type="button";
-      retry.className="btn secondary";
-      retry.textContent="查单页面未加载，点此重试";
-      retry.onclick=()=>render();
-      form.append(retry);
+      state.manualFor = state.user.id;
+      await renderSubmit();
     }
   } finally {
     if(form.isConnected)form.closest(".grid-2").style.visibility="";
@@ -1676,7 +1703,7 @@ function bindSubmit() {
     if (busyOperations.has(submitButton)) return;
     const submitForm=event.currentTarget;
     const receipts = submitForm.receipts;
-    if ((state.user.receipt_scan && !receipts) || receipts?.busy()) return;
+    if ((state.user.receipt_scan && !receipts && !submitForm.dataset.manual) || receipts?.busy()) return;
     const scanned = receipts ? receipts.selection() : null;
     if (scanned === false) return;
     const form = new FormData(submitForm);
@@ -4410,7 +4437,7 @@ function bindCommon() {
     logout.addEventListener("click", async () => {
       invalidatePage({ clearIdentity: true });
       await api("/api/logout", { method: "POST" }).catch(() => null);
-      state.user = null;
+      state.manualFor = null; state.user = null;
       navigate("/login");
     });
   }
