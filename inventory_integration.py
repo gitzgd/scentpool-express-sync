@@ -231,6 +231,8 @@ def shipment_state(conn, row):
     ]
     if allocations:
         result["receipt_allocations"] = allocations
+        dispatch = conn.execute("SELECT settlement_store_id FROM receipt_dispatch WHERE shipment_id=?",(row["id"],)).fetchone()
+        result["settlement_store_id"] = dispatch[0] if dispatch else row["store_id"]
     if len(result["items"]) > 500:
         raise AppError("单据明细超过接口安全上限，请人工核对；游标未推进。", 413)
     return result
@@ -739,3 +741,51 @@ def serve_label(handler, db, sid):
             handler.send_file(path,"application/pdf",'inline; filename="inventory-label.pdf"')
     finally:
         server.LABEL_BATCH_PRINT_LOCK.release()
+
+
+def receipt_audit(db, authorization):
+    """Short, read-only window for store stock review. No labels, addresses or receipt numbers."""
+    from datetime import datetime, timedelta
+    expected = os.getenv("SCENTPOOL_AUDIT_DIGEST", "")
+    if (len(authorization)!=1 or not re.fullmatch(r"Bearer [A-Za-z0-9_-]{64}",authorization[0])
+            or not re.fullmatch("[0-9a-f]{64}",expected)
+            or not secrets.compare_digest(hashlib.sha256(authorization[0][7:].encode()).hexdigest(),expected)):
+        raise AppError("无权读取。",403)
+    if not SLOTS.acquire(blocking=False):
+        raise AppError("稍后重试。",429)
+    try:
+        now=datetime.fromisoformat(now_text())
+        since=(now.date()-timedelta(days=8)).isoformat()
+        result=[]
+        with db.connect_readonly() as conn:
+            conn.execute("BEGIN")
+            # A bounded date window also includes unlinked manual orders, which
+            # must remain unknown instead of being counted as in-store sales.
+            rows=conn.execute("""SELECT s.* FROM shipments s JOIN stores t ON s.store_id=t.id
+                WHERE s.order_date>=? AND t.kind='store' AND s.inventory_source_kind='express'
+                ORDER BY s.order_date,s.id LIMIT 3001""",(since,)).fetchall()
+            if len(rows)>3000:
+                raise AppError("超出核对范围。",413)
+            legacy=json.loads(os.getenv("SCENTPOOL_RECEIPT_EXTENSION","{}")).get("legacy") if os.getenv("SCENTPOOL_AUDIT_DIGEST") else None
+            for row in rows:
+                state=shipment_state(conn,row)
+                if state['historical_reference']:
+                    continue
+                item={k:state[k] for k in ('id','store_id','shipment_type','status','booking_status',
+                    'tracking_status','source_kind','owner_kind','channel','updated_at','items',
+                    'receipt_allocations','settlement_store_id','cancel_pending','first_valid_trace_at') if k in state}
+                item["tracking_no"]=hashlib.sha256(state["tracking_no"].encode()).hexdigest() if state["tracking_no"] else ""
+                # Never send free-form material names to a store reconciliation client.
+                item["items"]=[{k:v for k,v in i.items() if k in ("barcode","name","quantity","item_kind")}
+                               for i in item["items"] if i["item_kind"]=="product"]
+                item["cancel_pending"]=pending_cancel(conn,row["id"])
+                # Explicitly reviewed pre-launch receipt. Never infer a link by time, amount or name.
+                if (legacy and row["store_id"]==legacy["origin"] and not item.get("receipt_allocations")
+                        and secrets.compare_digest(legacy["digest"], hashlib.sha256(
+                            f"{row['store_id']}|{row['store_order_no']}".encode()).hexdigest())):
+                    item["settlement_store_id"]=legacy["target"]
+                    item["receipt_allocations"]=legacy["allocations"]
+                result.append(item)
+        return dict(version=1,stamp=now.strftime("%Y-%m-%d %H:%M:%S"),since=since,shipments=result)
+    finally:
+        SLOTS.release()

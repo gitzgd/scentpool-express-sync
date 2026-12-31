@@ -1025,6 +1025,11 @@ class Handler(RequestReadLimitsMixin, BaseHTTPRequestHandler):
                 print(f"[slow-request] {self.command} {path} {elapsed_ms:.0f}ms")
 
     def route_api(self, path: str, query: Dict[str, str]) -> None:
+        if path == "/api/inventory/v1/receipt-audit" and self.command=="GET" and not query:
+            from inventory_integration import receipt_audit
+            self.send_json(receipt_audit(DB, self.headers.get_all("Authorization") or []),
+                           headers={"Cache-Control":"no-store"})
+            return
         if path.startswith("/api/inventory/"):
             from inventory_integration import handle
             handle(self, DB)
@@ -1039,7 +1044,7 @@ class Handler(RequestReadLimitsMixin, BaseHTTPRequestHandler):
             if not user:
                 raise AppError("账号或密码不正确。", 401)
             token = DB.create_session(user["id"])
-            self.send_json({"user": {**user, "receipt_scan": pospal_receipts.enabled(user), "receipt_photo": receipt_photo.enabled(user)}}, headers={"Set-Cookie": self.session_cookie(token)})
+            self.send_json({"user": {**user, "receipt_scan": pospal_receipts.enabled(user), "receipt_photo": receipt_photo.enabled(user), "receipt_partner": bool(pospal_receipts.partner(user))}}, headers={"Set-Cookie": self.session_cookie(token)})
             return
 
         if path == "/api/logout" and self.command == "POST":
@@ -1139,7 +1144,7 @@ class Handler(RequestReadLimitsMixin, BaseHTTPRequestHandler):
             return
 
         if path == "/api/me" and self.command == "GET":
-            self.send_json({"user": {**user, "receipt_scan": pospal_receipts.enabled(user), "receipt_photo": receipt_photo.enabled(user)}})
+            self.send_json({"user": {**user, "receipt_scan": pospal_receipts.enabled(user), "receipt_photo": receipt_photo.enabled(user), "receipt_partner": bool(pospal_receipts.partner(user))}})
             return
 
         if path == "/api/stores" and self.command == "GET":

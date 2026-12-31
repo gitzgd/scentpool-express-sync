@@ -1666,16 +1666,16 @@ async function mountReceipts(form) {
       const styles = new Promise((resolve, reject) => {
         const css = document.createElement("link");
         css.rel = "stylesheet";
-        css.href = "/static/receipts.css?v=entry2";
+        css.href = "/static/receipts.css?v=dist1";
         css.onload = resolve;
         css.onerror = () => { css.remove(); reject(new Error("小票样式未加载")); };
         document.head.append(css);
       });
-      receiptAssets = Promise.all([styles, import("/static/receipts.js?v=entry2")]);
+      receiptAssets = Promise.all([styles, import("/static/receipts.js?v=dist1")]);
     }
     await receiptAssets;
     if (form.isConnected && state.user?.receipt_scan) {
-      form.receipts = window.ReceiptEntry.mount(form, Boolean(state.user.receipt_photo), state.productsGrouped?.["赠品"] || []);
+      form.receipts = window.ReceiptEntry.mount(form, Boolean(state.user.receipt_photo), state.productsGrouped?.["赠品"] || [],Boolean(state.user.receipt_partner));
       addIntakeSwitch(form, false);
     }
   } catch {
@@ -1713,14 +1713,14 @@ function bindSubmit() {
       phone: form.get("phone"),
       address: form.get("address"),
       remark: form.get("remark"),
-      ...(scanned ? { receipts: scanned, gifts: receipts.selectedGifts() } : { store_order_no: form.get("store_order_no"), items: validSubmitItems() }),
+      ...(scanned ? { receipts: scanned, gifts: receipts.selectedGifts(), ...receipts.options() } : { store_order_no: form.get("store_order_no"), items: validSubmitItems() }),
     };
     try {
       receipts?.lock(true);
       await withButtonBusy(submitButton, scanned ? "正在核对小票…" : "正在保存…", () => createWithConfirmation("shipment", payload));
       state.submitItems = [{ category: "", barcode: "", quantity: 1 }];
       state.submitDraft = { store_id: "", recipient_name: "", phone: "", address: "", store_order_no: "", remark: "" };
-      toast("已同步到总部。");
+      toast(payload.extra_addresses?`已提交 ${payload.extra_addresses.length+1} 个快递地址。`:"已同步到总部。");
       render();
     } catch (error) {
       errorToast(error);
@@ -1869,7 +1869,11 @@ function receiptTrace(row) {
   const gifts = (row.items || []).filter(i=>i.product_category==="赠品").map(i=>({
     name:i.product_name, quantity:i.quantity - (sales.get(i.product_barcode) || 0)
   })).filter(g=>g.quantity > 0);
-  return `<details class="re-trace"><summary>银豹 · ${Number(row.receipt_count)} 张小票</summary>
+  const d=row.distribution;
+  const scope=(d?.delegated?" · 外派至 "+escapeHtml(d.settlement)+" 结算":"")+
+    (d?.count>1?` · 地址 ${d.index}/${d.count}`:"");
+  return `<details class="re-trace"><summary>银豹 · ${Number(row.receipt_count)} 张小票${scope}</summary>
+    ${d?.count>1?`<div>分寄组 ${escapeHtml(d.group)}</div>`:""}
     ${Object.entries(row.receipt_groups || {}).map(([sn, lines]) =>
       `<div><code>${escapeHtml(sn)}</code>${lines.map(l =>
         `<div>${escapeHtml(names.get(l.barcode) || l.barcode)} × ${Number(l.quantity)}</div>`).join("")}</div>`
@@ -4347,7 +4351,8 @@ function renderProductsTable(products) {
 function bindProducts() {
   document.getElementById("productForm").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    const productForm = event.currentTarget;
+    const form = new FormData(productForm);
     try {
       const data = await api("/api/products", {
         method: "POST",
@@ -4362,7 +4367,7 @@ function bindProducts() {
       });
       state.productsAll = data.products || [];
       state.productsGrouped = null;
-      event.currentTarget.reset();
+      productForm.reset();
       toast("商品已保存。");
       render({ refreshData: false });
     } catch (error) {
