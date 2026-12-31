@@ -203,6 +203,11 @@ def displayed_item(row):
     return item
 
 
+def normalize_return_tracking_no(value):
+    """Only remove whitespace and invisible separators introduced by copying."""
+    return re.sub(r"[\s\u200b\u2060\ufeff]+", "", str(value if value is not None else ""))
+
+
 def product_search(query):
     # Explicit mode: a normal order-number search must not add unrelated
     # barcode/name matches to a batch booking preview.
@@ -260,6 +265,7 @@ class Database:
             conn.execute("PRAGMA temp_store = FILE")
             conn.execute("PRAGMA synchronous = NORMAL")
             conn.execute("PRAGMA wal_autocheckpoint = 1000")
+            conn.create_function("return_number", 1, normalize_return_tracking_no, deterministic=True)
             return conn
         except Exception:
             conn.close()
@@ -5162,7 +5168,7 @@ class Database:
         except (TypeError, ValueError):
             raise AppError("请选择门店。")
 
-        tracking_no = str(payload.get("tracking_no", "")).strip()
+        tracking_no = normalize_return_tracking_no(payload.get("tracking_no"))
         sender_phone = str(payload.get("sender_phone", "")).strip()
         remark = str(payload.get("remark", "")).strip()
         raw_items = payload.get("items") or []
@@ -5170,8 +5176,9 @@ class Database:
         request_key = str(payload.get("submission_key") or payload.get("client_request_id") or "")
         if request_key and not re.fullmatch(r"[A-Za-z0-9_-]{16,100}", request_key):
             raise AppError("提交标识无效，请重新打开新建页面。")
-        digest = hashlib.sha256(json.dumps({"tracking_no": tracking_no, "sender_phone": sender_phone,
-            "remark": remark, "items": raw_items}, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+        def submission_digest(number):
+            return hashlib.sha256(json.dumps({"tracking_no": number, "sender_phone": sender_phone,
+                "remark": remark, "items": raw_items}, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
         if not tracking_no:
             raise AppError("请输入退货快递单号。")
@@ -5190,11 +5197,21 @@ class Database:
                 raise AppError("合作团队只使用合作寄送，不创建门店退货。", 403)
 
             if request_key:
-                prior = conn.execute("SELECT * FROM return_submissions WHERE store_id=? AND request_key=?", (store_id, request_key)).fetchone()
+                digest = submission_digest(tracking_no)
+                prior = conn.execute("""SELECT s.*, r.tracking_no FROM return_submissions s
+                    LEFT JOIN return_orders r ON r.id=s.return_id AND r.store_id=s.store_id
+                    WHERE s.store_id=? AND s.request_key=?""", (store_id, request_key)).fetchone()
                 if prior:
-                    if prior["payload_hash"] != digest or prior["return_id"] is None:
+                    # Before normalization the digest included any embedded spaces.
+                    if (normalize_return_tracking_no(prior["tracking_no"]) != tracking_no or
+                            prior["payload_hash"] not in (digest, submission_digest(prior["tracking_no"]))):
                         raise AppError("提交内容已变化或原记录已删除，请先核对原提交结果。", 409)
                     return self.get_return_order(prior["return_id"], user)
+
+            # The unique constraint only compares literal values in legacy rows.
+            if conn.execute("SELECT 1 FROM return_orders WHERE store_id=? AND return_number(tracking_no)=? LIMIT 1",
+                            (store_id, tracking_no)).fetchone():
+                raise AppError("这个退货快递单号已经提交过。", 409)
 
             items = self._resolve_items(conn, raw_items)
             try:
@@ -5281,12 +5298,13 @@ class Database:
             where.append(
                 """
                 (
-                    return_orders.tracking_no LIKE ? OR return_orders.sender_phone LIKE ? OR
+                    return_number(return_orders.tracking_no) LIKE ? OR return_orders.sender_phone LIKE ? OR
                     return_orders.store_name_snapshot LIKE ? OR return_orders.remark LIKE ?
                 )
                 """
             )
-            params.extend([q, q, q, q])
+            number = normalize_return_tracking_no(filters["q"])
+            params.extend([f"%{number}%" if number else None, q, q, q])
 
         return where, params
 
@@ -5327,6 +5345,7 @@ class Database:
             items_by_return.setdefault(item["return_order_id"], []).append(displayed_item(item))
 
         for row in rows:
+            row["tracking_no"] = normalize_return_tracking_no(row["tracking_no"])
             if not (filters.get("id") and str(filters.get("include_tracking_raw")) == "1"):
                 row.pop("tracking_raw",None)
             row["items"] = items_by_return.get(row["id"], [])

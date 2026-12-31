@@ -1596,6 +1596,7 @@ def main() -> None:
             return {"express_company": "申通快递", "company_code": "shentong", "provider_name": "申通快递"}
 
         def fake_return_in_transit(return_order):
+            assert return_order["tracking_no"] == "STO-SMOKE-001"
             assert return_order["express_company"] == "申通快递"
             assert return_order["express_company_code"] == "shentong"
             return {
@@ -1619,9 +1620,16 @@ def main() -> None:
             "remark": "退货烟测",
             "items": [{"barcode": product["barcode"], "quantity": 1}],
         }
-        status, body = request(staff, base, "POST", "/api/returns", return_payload)
+        for blank in (" \t\u3000\u200b\ufeff", None):
+            assert request(staff, base, "POST", "/api/returns", {**return_payload, "tracking_no": blank})[0] == 400
+        keyed = {**return_payload, "submission_key": "return_spaces_test_001"}
+        status, body = request(staff, base, "POST", "/api/returns",
+                               {**keyed, "tracking_no": "  ST O-\u3000SMO\tKE-\n0\u00a00\u200b1\ufeff "})
         assert status == 201, body
         return_id = body["return_order"]["id"]
+        assert body["return_order"]["tracking_no"] == "STO-SMOKE-001"
+        assert request(staff, base, "POST", "/api/returns", keyed)[1]["return_order"]["id"] == return_id
+        assert request(staff, base, "POST", "/api/returns", {**keyed, "remark": "变更"})[0] == 409
         assert body["tracking_queued"] and body["task"]["id"]
         assert body["return_order"]["status"] == "待查询"
         server.refresh_tracking_for_return(body["return_order"])
@@ -1644,17 +1652,32 @@ def main() -> None:
         assert status == 200, body
         assert len(body["returns"]) == 1
 
+        # Legacy row: re-query and deduplicate without rewriting its business identity.
+        legacy_no = "STO- SMOKE-\u3000001"
+        legacy_payload = {k:v for k,v in return_payload.items() if k != "express_company"}
+        legacy_payload["tracking_no"] = legacy_no
+        legacy_hash = hashlib.sha256(json.dumps(legacy_payload, sort_keys=True, ensure_ascii=False,
+                                                separators=(",", ":")).encode()).hexdigest()
         with server.DB.connect() as conn:
+            conn.execute("UPDATE return_submissions SET payload_hash=? WHERE return_id=?", (legacy_hash,return_id))
             conn.execute(
                 """
                 UPDATE return_orders
-                SET express_company = '圆通', express_company_code = 'yuantong',
+                SET tracking_no = ?, express_company = '圆通', express_company_code = 'yuantong',
                     express_company_source = 'manual', tracking_status = '等待揽收', tracking_error = '',
                     tracking_last_checked_at = '2000-01-01T00:00:00+08:00'
                 WHERE id = ?
                 """,
-                (return_id,),
+                (legacy_no, return_id),
             )
+            raw_return = dict(conn.execute("SELECT * FROM return_orders WHERE id=?", (return_id,)).fetchone())
+        assert request(staff, base, "POST", "/api/returns", keyed)[1]["return_order"]["id"] == return_id
+        assert request(staff, base, "POST", "/api/returns", return_payload)[0] == 409
+        for q in ("STO-SMOKE-001", "STO-SM%20OKE-001"):
+            page = request(admin, base, "GET", "/api/returns?q=" + q)[1]
+            assert page["pagination"]["total"] == 1 and page["returns"][0]["tracking_no"] == "STO-SMOKE-001"
+        assert server.refresh_tracking_for_return(raw_return, persist=False)["tracking_status"] == "运输中"
+        assert raw_return["tracking_no"] == legacy_no
         server.detect_tracking_company = fake_detect_return_company
         server.query_tracking = fake_query_tracking
         status, body = request(admin, base, "POST", f"/api/returns/{return_id}/tracking/refresh", {})
@@ -1663,6 +1686,8 @@ def main() -> None:
         body={"return_order":server.DB.get_return_order(return_id,{"role":"admin"})}
         assert body["return_order"]["status"] == "已签收"
         assert body["return_order"]["tracking_status"] == "已签收"
+        with server.DB.connect() as conn:
+            assert conn.execute("SELECT tracking_no FROM return_orders WHERE id=?", (return_id,)).fetchone()[0] == legacy_no
         assert body["return_order"]["express_company"] == "申通快递"
         assert body["return_order"]["express_company_code"] == "shentong"
         assert body["return_order"]["express_company_source"] == "kuaidi100"

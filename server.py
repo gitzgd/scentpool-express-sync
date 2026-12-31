@@ -29,7 +29,7 @@ from typing import Any, Dict, Optional
 from urllib.parse import parse_qs, quote, unquote, urlparse
 from xml.sax.saxutils import escape as xml_escape
 
-from database import AppError, Database, DEFAULT_PRODUCT_FILE, RETURN_STATUSES, STATUSES, now_text
+from database import AppError, Database, DEFAULT_PRODUCT_FILE, RETURN_STATUSES, STATUSES, normalize_return_tracking_no, now_text
 from shipping import (
     Kuaidi100LabelClient,
     label_config_public,
@@ -558,6 +558,8 @@ def refresh_tracking_for_shipment(shipment: Dict[str, Any], *, persist=True) -> 
 
 
 def refresh_tracking_for_return(return_order: Dict[str, Any], *, persist=True) -> Dict[str, Any]:
+    # The queue reads raw rows, including historical numbers with spaces.
+    return_order = {**return_order, "tracking_no": normalize_return_tracking_no(return_order.get("tracking_no"))}
     company = str(return_order.get("express_company") or "").strip()
     company_code = str(return_order.get("express_company_code") or "").strip()
     company_source = str(return_order.get("express_company_source") or "manual").strip()
@@ -573,7 +575,7 @@ def refresh_tracking_for_return(return_order: Dict[str, Any], *, persist=True) -
 
     if needs_detection:
         try:
-            detected = detect_tracking_company(str(return_order.get("tracking_no") or ""))
+            detected = detect_tracking_company(return_order["tracking_no"])
             company = str(detected.get("express_company") or "").strip()
             company_code = str(detected.get("company_code") or "").strip()
             company_source = "kuaidi100"
