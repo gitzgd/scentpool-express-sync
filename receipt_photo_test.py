@@ -60,6 +60,9 @@ class ReceiptChecks(unittest.TestCase):
         self.assertNotEqual(manual_evidence(1, a), manual_evidence(2, a))
         self.assertEqual([v["length"] for v in manual_evidence(1, a+"/"+a[:-1])], [21, 20])
         self.assertNotIn(a, str(manual_evidence(1, a)))
+        self.assertEqual(manual_evidence(1, a)[0]["without_year"],
+                         manual_evidence(1, "2024"+a[4:])[0]["without_year"])
+        self.assertNotIn("without_year", manual_evidence(1, a[:-1])[0])
         for invalid in ("备注", "1"*11, a+" "+a, a+"/123", "x"+a):
             self.assertFalse(manual_evidence(1, invalid))
 

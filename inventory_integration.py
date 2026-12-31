@@ -748,8 +748,14 @@ def manual_evidence(store_id, reference):
     text = (reference or "").strip()
     if not re.fullmatch(r"20[0-9]{18,19}(?:[/、,，]20[0-9]{18,19}){0,7}", text):
         return []
-    return [dict(length=len(part), digest=hashlib.sha256(
-        f"{store_id}|{part}".encode()).hexdigest()) for part in re.split(r"[/、,，]", text)]
+    refs = []
+    for part in re.split(r"[/、,，]", text):
+        ref = dict(length=len(part), digest=hashlib.sha256(
+            f"{store_id}|{part}".encode()).hexdigest())
+        if len(part) == 21:
+            ref["without_year"] = hashlib.sha256(f"{store_id}|suffix|{part[4:]}".encode()).hexdigest()
+        refs.append(ref)
+    return refs
 
 
 def receipt_audit(db, authorization):
