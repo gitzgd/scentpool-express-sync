@@ -91,6 +91,8 @@ window.ReceiptEntry = (() => {
     extras.addEventListener("keydown",e=>{if(e.target.tagName==="INPUT"&&e.key==="Enter"){e.preventDefault();e.target.blur();}});
     let scans = [], pending = false, locked = false, closeCamera, serial = 0;
     let unresolved = false, processingPhoto = false, stopPhoto;
+    let choosingFile = false, startingCamera = false;
+    const moduleUrl = name => `./${name}.js?v=${document.documentElement.dataset.clientRelease || "1"}`;
     root.classList.toggle("re-has-photo",photoEnabled);
     function validRun(run){return run===serial && form.isConnected;}
     async function readPhoto(getShot,run){
@@ -115,11 +117,13 @@ window.ReceiptEntry = (() => {
       }
     }
     const album=$('input[type="file"]');
+    if(album)album.oncancel=()=>{choosingFile=false;};
     if(album)album.onchange=()=>{
+      choosingFile=false;
       const file=album.files[0];album.value="";
       if(!file||locked||pending)return;
       stop();
-      readPhoto(async()=>{const {photoFile}=await import("./receipt-photo.js?v=2");return photoFile(file);},++serial);
+      readPhoto(async()=>{const {photoFile}=await import(moduleUrl("receipt-photo"));return photoFile(file);},++serial);
     };
     function message(text, bad = false) {
       $(".re-feedback span").textContent = text;
@@ -397,17 +401,19 @@ window.ReceiptEntry = (() => {
       if (pending) return;
       const action = b.dataset.action;
       if (action === "find") return find();
-      if (action === "album") {stop();album.click();return;}
+      if (action === "album") {stop();choosingFile=true;album.click();return;}
       if (action === "photo") {
         stop();const run=++serial;
+        startingCamera=true;
         try{
-          const {camera:open}=await import("./receipt-photo.js?v=2");
+          const {camera:open}=await import(moduleUrl("receipt-photo"));
           if(!validRun(run)||locked)return;
           stopPhoto=open(form,blob=>{stopPhoto=null;readPhoto(()=>blob,run);},error=>{
             stopPhoto=null;
             if(validRun(run)&&error)message(error,true);
           });
         } catch {message("无法启动相机，请重试或用手输。",true);}
+        finally { startingCamera=false; }
         return;
       }
       if (action === "dismiss") {
@@ -417,8 +423,10 @@ window.ReceiptEntry = (() => {
       if (action === "camera") {
         if (!camera.hidden) return stop();
         const run = ++serial;
-        try { await import("./receipt-camera.js?v=1"); }
+        startingCamera=true;
+        try { await import(moduleUrl("receipt-camera")); }
         catch { return message("扫码组件未加载，请使用扫码枪或输入流水号。", true); }
+        finally { startingCamera=false; }
         if (run !== serial || !root.isConnected || locked) return;
         camera.hidden = false;
         document.addEventListener("visibilitychange", stop, {once:true});
@@ -442,7 +450,7 @@ window.ReceiptEntry = (() => {
     return {
       selectedGifts,options,
       hasDraft: () => places.length || scans.length || selectedGifts().length || input.value.trim(),
-      working: () => locked || processingPhoto || pending || !camera.hidden,
+      working: () => locked || processingPhoto || pending || !camera.hidden || Boolean(stopPhoto) || choosingFile || startingCamera,
       busy: () => locked || processingPhoto || pending || !camera.hidden || unresolved || Boolean(input.value.trim()),
       lock(value) { locked = value; root.inert = value; destinations.inert=value; extras.inert=value || pending; },
       selection() {

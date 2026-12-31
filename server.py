@@ -48,6 +48,19 @@ import receipt_photo
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
+
+
+def client_release() -> str:
+    """One opaque release per build. No timestamps, credentials or per-request disk scans."""
+    digest = hashlib.sha256(os.environ.get("RENDER_GIT_COMMIT", "").encode())
+    for path in sorted([*STATIC_DIR.rglob("*"), *BASE_DIR.glob("*.py")]):
+        if path.suffix in (".js", ".css", ".html", ".py") and path.is_file():
+            digest.update(path.relative_to(BASE_DIR).as_posix().encode())
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()[:24]
+
+
+CLIENT_RELEASE = client_release()
 DB: Database
 PRODUCT_FILE_PATH = DEFAULT_PRODUCT_FILE
 SESSION_SECURE = False
@@ -1641,6 +1654,9 @@ class Handler(RequestReadLimitsMixin, BaseHTTPRequestHandler):
 
     def serve_file(self, path: Path, content_type: str, *, cache_control: str = "no-cache") -> None:
         data = path.read_bytes()
+        if path == STATIC_DIR / "index.html":
+            data = data.replace(b"__CLIENT_RELEASE__", CLIENT_RELEASE.encode("ascii"))
+            cache_control = "no-store"
         data, content_encoding = self.compressible_payload(data, content_type)
         self.send_response(200)
         self.send_header("Content-Type", content_type)
