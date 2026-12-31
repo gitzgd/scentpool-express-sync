@@ -115,7 +115,7 @@ def main():
         driver_samples = []
         for n in range(3):
             task = sample_payload(str(uuid.uuid4()))
-            task["owner"].update(name="昆明店", external_id=str(users["store"]["store_id"]))
+            task["owner"].update(name="翠湖店", external_id=str(users["store"]["store_id"]))
             task["note"] = f"DEMO-KM-{n}-" + "X"*40
             task["recipient"]["address"] = "合成测试地址，禁止寄送。" * 10
             task["items"] = [{"barcode": f"UI-DEMO-{i}", "quantity": 3} for i in range(3)]

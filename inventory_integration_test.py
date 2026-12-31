@@ -161,7 +161,7 @@ class IntegrationTests(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError), self.db.connect() as conn:
             conn.execute("DELETE FROM inventory_handoffs")
 
-    def local_plan(self, code="kunming", owner="昆明店"):
+    def local_plan(self, code="kunming", owner="翠湖店"):
         shipping = sample_payload(str(uuid.uuid4()))
         shipping["owner"].update(name=owner, external_id=str(self.users["store"]["store_id"]))
         shipping["note"] = "WW-SYNTHETIC"
@@ -261,6 +261,12 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(after["tracking_status"], "已收货")
         self.assertEqual(after["physical_shipped_at"], sent[0]["physical_shipped_at"])
         self.assertEqual(self.next_page(before)["events"][0]["shipment"]["tracking_status"], "已收货")
+
+    def test_driver_old_store_name(self):
+        dispatch, plan = self.local_plan("kunming", "昆明店")
+        api.create_plan(self.db, plan)
+        sid = api.create_dispatch(self.db, dispatch)["id"]
+        self.assertTrue(api.admin_task(self.db, sid, self.users["admin"])["can_huolala"])
 
     def test_driver_only_kunming_and_never_after_booking(self):
         admin = self.users["admin"]

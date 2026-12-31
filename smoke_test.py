@@ -39,6 +39,7 @@ import recipient_edit_test
 import fulfillment_reports_test
 import catalog_names_test
 import inventory_integration_test
+import pospal_receipts_test
 from database import AppError, DEFAULT_PRODUCT_FILE, Database, now_text
 
 
@@ -1939,6 +1940,7 @@ def main() -> None:
         bounded_exports_test.run()
         http_limits_test.main()
         inventory_integration_test.main()
+        pospal_receipts_test.main()
         print("smoke test passed")
 
 

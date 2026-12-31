@@ -56,7 +56,7 @@
     }
     const items = $("taskItems"); items.replaceChildren();
     row.items.forEach(item => { const li = document.createElement("li"); li.textContent = `${item.name} × ${item.quantity}`; items.append(li); });
-    $("cancelHint").textContent = driver ? "货拉拉以昆明店实际收货为准，无需查询物流。" :
+    $("cancelHint").textContent = driver ? "货拉拉以翠湖店实际收货为准，无需查询物流。" :
       row.status === "待处理" && row.booking_status === "未下单" ? "请前往发货后台选择配送方式。" :
       row.physical_shipped_at ? "实物已发出：" + row.physical_shipped_at + "，不能再回收面单。" :
       row.can_cancel ? "请核对收件信息和单号后操作。" :

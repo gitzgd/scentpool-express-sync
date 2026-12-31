@@ -220,6 +220,17 @@ def shipment_state(conn, row):
         raise AppError("单据明细超过接口安全上限，请人工核对；游标未推进。", 413)
     result["items"] = [dict(item) for item in conn.execute("""SELECT product_barcode barcode,
         product_name name,quantity,item_kind FROM shipment_items WHERE shipment_id=? ORDER BY id LIMIT 501""", (row["id"],))]
+    # Optional read-only reconciliation data. Do not export printed ticket numbers
+    # or any customer / staff identifiers. Shipment items remain the sole pick list.
+    from pospal_receipts import account_ref
+    allocations = [
+        dict(account_ref=account_ref(a["account"]), ticket_uid=a["ticket_uid"],
+             product_uid=a["product_uid"], barcode=a["barcode"], quantity=a["quantity"])
+        for a in conn.execute("""SELECT account,ticket_uid,product_uid,barcode,quantity
+            FROM receipt_allocations WHERE shipment_id=? ORDER BY account,ticket_uid,barcode""", (row["id"],))
+    ]
+    if allocations:
+        result["receipt_allocations"] = allocations
     if len(result["items"]) > 500:
         raise AppError("单据明细超过接口安全上限，请人工核对；游标未推进。", 413)
     return result
@@ -557,7 +568,7 @@ def can_huolala(conn, row):
         JOIN stores s ON CAST(s.id AS TEXT)=json_extract(d.owner_json,'$.external_id')
         WHERE d.shipment_id=? AND d.reference=? AND d.purpose='store_restock'
         AND p.status='已转单' AND json_extract(p.plan_json,'$.store_code')='kunming'
-        AND json_extract(d.owner_json,'$.kind')='store' AND json_extract(d.owner_json,'$.name')='昆明店'
+        AND json_extract(d.owner_json,'$.kind')='store' AND json_extract(d.owner_json,'$.name') IN ('翠湖店','昆明店')
         AND s.active=1 AND s.kind='store'
         AND NOT EXISTS(SELECT 1 FROM shipping_batch_items b WHERE b.shipment_id=d.shipment_id)
         AND NOT EXISTS(SELECT 1 FROM inventory_handoffs h WHERE h.shipment_id=d.shipment_id)
@@ -585,7 +596,7 @@ def confirm_huolala(db, sid, user, body):
         if source_evidence(conn, row)[0] == "huolala" and number == row["tracking_no"]:
             return {"id": sid, "physical_shipped_at": physical_time(conn, sid)}
         if not can_huolala(conn, row):
-            raise AppError("仅未尝试打单的昆明店补货可交货拉拉，请刷新核对。", 409)
+            raise AppError("仅未尝试打单的翠湖店补货可交货拉拉，请刷新核对。", 409)
         now = now_text()
         existing = conn.execute("SELECT * FROM shipments WHERE id=?", (sid,)).fetchone()
         times = db._resolved_shipment_times(existing, status="已发货", shipped_at=now,

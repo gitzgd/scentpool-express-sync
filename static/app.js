@@ -14,6 +14,7 @@ const state = {
   statuses: ["待处理", "已发货", "已签收", "异常", "已取消"],
   returnStatuses: ["待查询", "运输中", "已签收", "异常", "已取消"],
   submitItems: [{ category: "", barcode: "", quantity: 1 }],
+  manualFor: null,
   submitDraft: { store_id: "", recipient_name: "", phone: "", address: "", store_order_no: "", remark: "" },
   returnItems: [{ category: "", barcode: "", quantity: 1 }],
   returnDraft: { store_id: "", tracking_no: "", sender_phone: "", remark: "" },
@@ -610,7 +611,7 @@ async function apiRequest(path, options = {}) {
   const epoch = pageEpoch;
   const method = String(options.method || "GET").toUpperCase();
   const headers = { ...(options.headers || {}) };
-  if (options.body && !(options.body instanceof FormData)) {
+  if (options.body && !(options.body instanceof FormData) && !(options.body instanceof Blob)) {
     headers["Content-Type"] = "application/json";
   }
   const controller = new AbortController();
@@ -627,6 +628,7 @@ async function apiRequest(path, options = {}) {
     data = contentType.includes("application/json") ? await response.json() : await response.text();
   } catch (error) {
     if (epoch !== pageEpoch) throw new StaleViewError();
+    if (path.startsWith("/api/receipts/")) throw new ApiError("暂时无法查单，请检查网络并重试。");
     if (method !== "GET") throw new ApiError("暂未确认提交结果。请保留当前内容，先核对结果，不要另建一笔重复提交。", 0, { uncertain: true });
     throw new ApiError(error.name === "AbortError" ? "读取超时，请检查网络后重试。" : "暂时无法连接，请检查网络。", 0);
   } finally {
@@ -637,7 +639,7 @@ async function apiRequest(path, options = {}) {
   if (!response.ok) {
     if (response.status === 401 && location.pathname !== "/login") {
       invalidatePage({ clearIdentity: true });
-      state.user = null;
+      state.manualFor = null; state.user = null;
       navigate("/login");
     }
     const message = typeof data === "object" && data ? data.error : data;
@@ -763,7 +765,7 @@ async function loadMe() {
     state.user = data.user;
   } catch {
     if (epoch !== pageEpoch) return;
-    state.user = null;
+    state.manualFor = null; state.user = null;
   }
 }
 
@@ -1476,6 +1478,16 @@ async function renderSubmit() {
   document.getElementById("app").innerHTML = shell(content);
   bindCommon();
   bindSubmit();
+  if (state.user.receipt_scan) {
+    const form=document.getElementById("shipmentForm");
+    if (state.manualFor === state.user.id && state.manualFor != null) {
+      form.dataset.manual = "1";
+      addIntakeSwitch(form, true);
+    } else {
+      form.closest(".grid-2").style.visibility="hidden";
+      void mountReceipts(form);
+    }
+  }
   void loadSubmitRecent(currentView);
 }
 
@@ -1493,7 +1505,7 @@ function renderMiniShipments(shipments) {
                   <td>${escapeHtml(formatDate(row.created_at))}</td>
                   <td>${escapeHtml(row.store_order_no)}</td>
                   <td>${escapeHtml(row.recipient_name)}</td>
-                  <td class="items-cell">${renderItemLines(row.items)}</td>
+                  <td class="items-cell">${renderItemLines(row.items)}${receiptTrace(row)}</td>
                   <td><span class="status ${statusClass(row.status)}">${escapeHtml(row.status)}</span></td>
                   <td>${renderTrackingInfo(row)}</td>
                 </tr>
@@ -1624,6 +1636,59 @@ function bindSubmitItems() {
   });
 }
 
+function addIntakeSwitch(form, manual) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn secondary";
+  btn.textContent = manual ? "返回小票查单" : "改用手工填写";
+  btn.style.minHeight = "42px";
+  btn.onclick = () => {
+    if (!form.isConnected || busyOperations.has(form.querySelector('[type="submit"]'))) return;
+    const rec = form.receipts;
+    if (rec?.working()) return;
+    if (rec?.hasDraft() && !confirm("改用手工填写将清除小票和加赠，收件信息会保留。继续吗？")) return;
+    if (manual && (form.querySelector("#store_order_no")?.value.trim() || state.submitItems.some(x=>x.barcode)) &&
+        !confirm("返回查单将清除手填单号和货品，收件信息会保留。继续吗？")) return;
+    captureSubmitDraft();
+    state.submitItems = [{ category: "", barcode: "", quantity: 1 }];
+    state.submitDraft.store_order_no = "";
+    state.manualFor = manual ? null : state.user.id;
+    void renderSubmit();
+  };
+  if (manual) form.prepend(btn);
+  else form.querySelector(".receipt-entry").append(btn);
+}
+
+let receiptAssets;
+async function mountReceipts(form) {
+  try {
+    if (!receiptAssets) {
+      const styles = new Promise((resolve, reject) => {
+        const css = document.createElement("link");
+        css.rel = "stylesheet";
+        css.href = "/static/receipts.css?v=entry2";
+        css.onload = resolve;
+        css.onerror = () => { css.remove(); reject(new Error("小票样式未加载")); };
+        document.head.append(css);
+      });
+      receiptAssets = Promise.all([styles, import("/static/receipts.js?v=entry2")]);
+    }
+    await receiptAssets;
+    if (form.isConnected && state.user?.receipt_scan) {
+      form.receipts = window.ReceiptEntry.mount(form, Boolean(state.user.receipt_photo), state.productsGrouped?.["赠品"] || []);
+      addIntakeSwitch(form, false);
+    }
+  } catch {
+    receiptAssets = null;
+    if (form.isConnected) {
+      state.manualFor = state.user.id;
+      await renderSubmit();
+    }
+  } finally {
+    if(form.isConnected)form.closest(".grid-2").style.visibility="";
+  }
+}
+
 function bindSubmit() {
   bindSubmitItems();
   document.getElementById("addItemBtn").addEventListener("click", () => {
@@ -1636,24 +1701,31 @@ function bindSubmit() {
     captureSubmitDraft();
     const submitButton = event.currentTarget.querySelector('button[type="submit"]');
     if (busyOperations.has(submitButton)) return;
-    const form = new FormData(event.currentTarget);
+    const submitForm=event.currentTarget;
+    const receipts = submitForm.receipts;
+    if ((state.user.receipt_scan && !receipts && !submitForm.dataset.manual) || receipts?.busy()) return;
+    const scanned = receipts ? receipts.selection() : null;
+    if (scanned === false) return;
+    const form = new FormData(submitForm);
     const payload = {
       store_id: form.get("store_id"),
       recipient_name: form.get("recipient_name"),
       phone: form.get("phone"),
       address: form.get("address"),
-      store_order_no: form.get("store_order_no"),
       remark: form.get("remark"),
-      items: validSubmitItems(),
+      ...(scanned ? { receipts: scanned, gifts: receipts.selectedGifts() } : { store_order_no: form.get("store_order_no"), items: validSubmitItems() }),
     };
     try {
-      await withButtonBusy(submitButton, "正在保存…", () => createWithConfirmation("shipment", payload));
+      receipts?.lock(true);
+      await withButtonBusy(submitButton, scanned ? "正在核对小票…" : "正在保存…", () => createWithConfirmation("shipment", payload));
       state.submitItems = [{ category: "", barcode: "", quantity: 1 }];
       state.submitDraft = { store_id: "", recipient_name: "", phone: "", address: "", store_order_no: "", remark: "" };
       toast("已同步到总部。");
       render();
     } catch (error) {
       errorToast(error);
+    } finally {
+      receipts?.lock(false);
     }
   });
 }
@@ -1787,11 +1859,31 @@ function renderStoreShipmentRemark(row) {
   `;
 }
 
+function receiptTrace(row) {
+  if (!row.receipt_count) return "";
+  const names = new Map((row.items || []).map(item => [item.product_barcode, item.product_name]));
+  const sales = new Map();
+  for (const line of Object.values(row.receipt_groups || {}).flat()) {
+    sales.set(line.barcode, (sales.get(line.barcode) || 0) + line.quantity);
+  }
+  const gifts = (row.items || []).filter(i=>i.product_category==="赠品").map(i=>({
+    name:i.product_name, quantity:i.quantity - (sales.get(i.product_barcode) || 0)
+  })).filter(g=>g.quantity > 0);
+  return `<details class="re-trace"><summary>银豹 · ${Number(row.receipt_count)} 张小票</summary>
+    ${Object.entries(row.receipt_groups || {}).map(([sn, lines]) =>
+      `<div><code>${escapeHtml(sn)}</code>${lines.map(l =>
+        `<div>${escapeHtml(names.get(l.barcode) || l.barcode)} × ${Number(l.quantity)}</div>`).join("")}</div>`
+    ).join("")}
+    ${gifts.length ? `<div><b>额外赠送</b>${gifts.map(g=>`<div>${escapeHtml(g.name)} × ${g.quantity}</div>`).join("")}</div>` : ""}</details>`;
+}
+
 function renderShipmentItemsWithEditButton(row) {
   return `
     ${row.items ? renderItemLines(row.items) : `<span class="muted">无商品</span>`}
     ${
-      row.status === "待处理" && bookingEditable(row)
+      row.receipt_count
+        ? receiptTrace(row)
+        : row.status === "待处理" && bookingEditable(row)
         ? `<button class="btn secondary small" data-edit-shipment-items="${row.id}" type="button" style="margin-top: 8px;">编辑商品</button>`
         : ""
     }
@@ -2861,7 +2953,7 @@ async function showDriverHandoff(node) {
   dialog.className = "special-context-dialog driver-dialog";
   dialog.setAttribute("aria-labelledby", "driverTitle");
   dialog.innerHTML = `<form>
-    <h2 id="driverTitle">昆明店 · 货拉拉交接</h2>
+    <h2 id="driverTitle">翠湖店 · 货拉拉交接</h2>
     <p>${escapeHtml(task.internal_note)}<br><span class="mini muted">${escapeHtml(task.address)}</span></p>
     <details><summary>交接明细 · ${task.items.length} 款 · 数量 ${task.items.reduce((total,i)=>total+i.quantity,0)}</summary><ul>${task.items.map(i => `<li>${escapeHtml(i.name)} × ${i.quantity}</li>`).join("")}</ul></details>
     <label>货拉拉订单号<input class="input" name="number" maxlength="64" required autocomplete="off" autofocus></label>
@@ -2890,7 +2982,7 @@ async function showDriverHandoff(node) {
       // An old batch preview must not accidentally book the same shipment.
       beginLoad("batchPreview"); state.batchPreviewLoading = false;
       clearShipmentSelections();
-      toast("货拉拉交接已记录，等待昆明店收货。");
+      toast("货拉拉交接已记录，等待翠湖店收货。");
       render();
     } catch (error) {
       back.disabled = number.disabled = false;
@@ -2932,7 +3024,7 @@ async function renderAdmin({ refreshData = true } = {}) {
   const content = `
     ${pageHead(
       "发货后台",
-      "进销存打单默认昆明顺丰。昆明店补货也可改用货拉拉，交给司机时登记订单号。",
+      "进销存打单默认昆明顺丰。翠湖店补货也可改用货拉拉，交给司机时登记订单号。",
       `<div class="actions">
         ${renderTaskAlertTrigger()}
         <button class="btn primary" id="previewShippingBatch" type="button">批量打单</button>
@@ -4345,7 +4437,7 @@ function bindCommon() {
     logout.addEventListener("click", async () => {
       invalidatePage({ clearIdentity: true });
       await api("/api/logout", { method: "POST" }).catch(() => null);
-      state.user = null;
+      state.manualFor = null; state.user = null;
       navigate("/login");
     });
   }

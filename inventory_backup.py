@@ -25,23 +25,31 @@ def counts(conn):
 
 
 def before_plans(db):
+    return before_table(db, 'inventory_plans', 'plans')
+
+
+def before_receipts(db):
+    return before_table(db, 'receipt_allocations', 'receipts')
+
+
+def before_table(db, table, scope):
     path = Path(db.path)
     if not path.exists() or not path.stat().st_size:
         return None
     with db.connect_readonly() as source:
-        if source.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inventory_plans'").fetchone():
+        if source.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
             return None
     # Compress off the persistent volume first; no customer data in logs.
-    with tempfile.TemporaryDirectory(prefix='plans-') as tmp:
+    with tempfile.TemporaryDirectory(prefix=scope+'-') as tmp:
         snapshot = db.backup_to(Path(tmp) / 'copy.db')  # SQLite online backup + integrity_check
         with closing(sqlite3.connect(snapshot.as_uri() + '?mode=ro&immutable=1', uri=True)) as conn:
             baseline = counts(conn)
-        compressed = Path(tmp) / 'before-plans.db.gz'
+        compressed = Path(tmp) / ('before-'+scope+'.db.gz')
         with snapshot.open('rb') as inp, gzip.open(compressed, 'wb', compresslevel=1) as out:
             shutil.copyfileobj(inp, out, length=262144)
         if shutil.disk_usage(path.parent).free < compressed.stat().st_size + 32 * 1024 * 1024:
             raise RuntimeError('快递库备份空间不足，停止迁移。')
-        folder = Path(tempfile.mkdtemp(prefix='before-plans-', dir=path.parent))
+        folder = Path(tempfile.mkdtemp(prefix='before-'+scope+'-', dir=path.parent))
         target = folder / compressed.name
         with target.open('xb') as out, compressed.open('rb') as inp:
             target.chmod(0o600)
@@ -53,7 +61,7 @@ def before_plans(db):
         record = dict(backup=str(target), integrity='ok', sha256=expected, bytes=target.stat().st_size,
                       source_bytes=snapshot.stat().st_size, rows=baseline)
         (folder / 'verified.json').write_text(json.dumps(record))
-        print('INVENTORY_PLAN_BACKUP', json.dumps(record), flush=True)
+        print('INVENTORY_PLAN_BACKUP' if scope=='plans' else 'RECEIPT_BACKUP', json.dumps(record), flush=True)
         return baseline
 
 

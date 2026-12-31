@@ -12,7 +12,8 @@
 
 当前记录：
 
-- [ADR-0012 备货通知与昆明店本地配送](ADR-0012-inventory-delivery.md) 记录备货、扫码转单、交司机和签收的权限与状态。
+- [ADR-0013 小票合寄与分寄](ADR-0013-receipt-allocation.md) 记录小票和包裹之间的分配、校验和只读核算。
+- [ADR-0012 备货通知与翠湖店本地配送](ADR-0012-inventory-delivery.md) 记录备货、扫码转单、交司机和签收的权限与状态。
 
 - [`ADR-0010-current-effective-fulfillment-reports.md`](ADR-0010-current-effective-fulfillment-reports.md)：渠道与归属独立，以当前有效面单只读聚合，取消联动、不建设库存账。
 
@@ -25,3 +26,5 @@
 - [`ADR-0003-default-delivery-and-local-acceptance.md`](ADR-0003-default-delivery-and-local-acceptance.md)：普通改动默认提交、发布，并提供合成数据本地验收界面。
 - [`ADR-0004-daily-audit-readonly-boundary.md`](ADR-0004-daily-audit-readonly-boundary.md)：日报使用独立令牌、独立只读连接和汇总白名单。
 - [`ADR-0005-forward-only-audit-state-events.md`](ADR-0005-forward-only-audit-state-events.md)：用脱敏只追加状态事件提供前向完整的历史日报，迁移前数据保持部分口径。
+
+- [小票拍照识别与查单](ADR-0014-receipt-photo.md) 约定图片隔离和单号校验。

@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | 身份与权限 | 总部/门店登录、会话、门店数据隔离 | `server.py`, `database.py` |
 | 门店与商品 | 门店维护、商品维护、Excel 导入、条码标识、[共用原码的历史名称展示](fulfillment-reports.md) | `database.py`, `xlsx_importer.py`, `static/app.js`, `catalog_names_test.py` |
+| [拍照与扫码录单试点](receipt-intake.md) | 按店绑定授权，统一拍照与输入查单、多票合寄、分寄与多款赠品数量 | `pospal_receipts.py`, `receipt_photo.py`, `static/receipts.js`, `receipt_browser_check.py` |
 | [发货单](shipment-pagination.md) | 门店创建、选品局部即时更新、近期记录独立读取、服务端分页看板、筛选、编辑限制、总部处理 | `database.py`, `server.py`, `static/app.js` |
 | [收件信息编辑](recipient-editing.md) | 总部/本店待处理订单姓名电话地址编辑、取号锁定、并发冲突与旧预览保护 | `database.py`, `server.py`, `static/app.js` |
 | [售后与合作发货](special-shipments.md) | 补发/换货/博主/样品分类、合作团队隔离、同店关联、临时物料、幂等提交和分类统计 | `shipment_types.py`, `database.py`, `server.py`, `static/special.js` |
@@ -20,7 +21,7 @@
 | [脱敏业务日报](daily-audit.md) | 独立 Bearer 鉴权、只读汇总、历史日末、脱敏失败与时间证据、连接双采样/容量基线、高精度打印时间、延迟套餐限制分类及网站状态/采集完整性分离 | `database.py`, `server.py`, `tools/scentpool_daily_audit_probe.py`, `daily_audit_test.py`, `daily_audit_probe_test.py` |
 | 导出 | CSV/XLSX、门店和日期命名、商品分类换行 | `server.py` |
 | 数据安全 | SQLite 在线备份、恢复保护、完整性检查 | `database.py`, `manage.py`, `server.py` |
-| [进销存联动](inventory-integration.md) | 独立令牌、带恢复检查点的脱敏状态流、补货与渠道备货、扫码转单、昆明店货拉拉、总部混合打单、逐单实发确认及取消保护 | `inventory_integration.py`, `inventory_integration_test.py`, `static/app.js` |
+| [进销存联动](inventory-integration.md) | 独立令牌、带恢复检查点的脱敏状态流、补货与渠道备货、扫码转单、翠湖店货拉拉、总部混合打单、逐单实发确认及取消保护 | `inventory_integration.py`, `inventory_integration_test.py`, `static/app.js` |
 | 运维 | 健康检查、进程与 SQLite 连接诊断、慢请求、资源限制 | `server.py`, `database.py`, `render.yaml`, `OPERATIONS.md` |
 
 ## 新增功能文档要求

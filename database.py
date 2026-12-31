@@ -598,6 +598,8 @@ class Database:
             migrate_reports(conn)
             from inventory_integration import migrate as migrate_inventory
             migrate_inventory(conn)
+            from pospal_receipts import migrate as migrate_receipts
+            migrate_receipts(conn)
 
         if self.count_products() == 0 and os.path.exists(product_file):
             self.import_products(product_file)
@@ -3121,11 +3123,29 @@ class Database:
         request_key = str(payload.get("submission_key") or "")
         if (special or request_key) and not re.fullmatch(r"[A-Za-z0-9_-]{16,100}", request_key):
             raise AppError("提交标识无效，请刷新新建页面后重试。")
+        import pospal_receipts
+        scanned = "receipts" in payload
+        if "gifts" in payload and not scanned:
+            raise AppError("加赠商品需要关联小票。")
+        gifts = pospal_receipts.gift_selection(payload.get("gifts", []))
+        if "extras" in payload:
+            if not scanned:
+                raise AppError("附加小样需要关联小票。")
+            note=pospal_receipts.extra_note(payload)
+            if note:
+                remark="\n".join(filter(None,(note,remark)))
+        if scanned:
+            if not pospal_receipts.enabled(user) or shipment_type != "standard":
+                raise AppError("当前账号或发货类型不支持小票录单。", 403)
+            if not request_key or raw_items or store_order_no:
+                raise AppError("扫码录单不能混入人工订单号或商品。")
         context = self._shipment_context(payload, shipment_type)
         digest = hashlib.sha256(json.dumps({
             "type": shipment_type, "recipient_name": recipient_name, "phone": phone,
             "address": address, "remark": remark, "items": raw_items, **context,
             **({"store_order_no": store_order_no} if not special else {}),
+            **({"receipts": payload["receipts"]} if scanned else {}),
+            **({"gifts": gifts} if gifts else {}),
         }, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
         if not recipient_name:
@@ -3134,12 +3154,31 @@ class Database:
             raise AppError("请输入有效联系电话。")
         if not address:
             raise AppError("请输入快递地址。")
-        if not special and not store_order_no:
+        if not special and not scanned and not store_order_no:
             raise AppError("请输入门店订单号。")
         if len(remark) > 500 or len(recipient_name) > 100 or len(phone) > 80 or len(address) > 1000 or len(store_order_no) > 200:
             raise AppError("填写内容过长，请缩短姓名、地址、备注或订单号。")
-        if not isinstance(raw_items, list) or not raw_items:
+        if scanned:
+            # Never wait for a provider with a SQLite write lock. A replay can
+            # return even if the provider is down. Check again inside the transaction.
+            with self.connect_readonly() as check:
+                replay = self._previous_shipment(check, user, store_id, request_key, digest)
+                if replay is not None:
+                    return replay
+            if payload.get("extras"):
+                raise AppError("赠品选择方式已更新，请刷新后选择赠品和数量。", 409)
+            prepared = pospal_receipts.prepare(user, payload["receipts"])
+            store_order_no = "YP-" + secrets.token_hex(8).upper()
+        elif not isinstance(raw_items, list) or not raw_items:
             raise AppError("请至少选择一个货品。")
+        elif not special and pospal_receipts.enabled(user) and re.fullmatch(r"[0-9]{16,}|20[0-9 -]{14,}|20[0-9]{6}[0-9A-Za-z -]{10,}", store_order_no):
+            # Preserve ordinary local references. Revalidate receipt numbers before committing manual orders.
+            if request_key:
+                with self.connect_readonly() as check:
+                    replay = self._previous_shipment(check, user, store_id, request_key, digest)
+                if replay is not None:
+                    return replay
+            pospal_receipts.verify_number(user, store_order_no)
 
         now = now_text()
         order_date = now[:10]
@@ -3158,13 +3197,18 @@ class Database:
             if shipment_type not in allowed:
                 raise AppError("合作团队只能提交合作寄送；门店只能提交普通或售后发货。", 403)
             if request_key:
-                previous = conn.execute("SELECT * FROM shipment_submissions WHERE store_id=? AND request_key=?", (store_id, request_key)).fetchone()
-                if previous:
-                    if previous["payload_hash"] != digest:
-                        raise AppError("本次提交内容已变化。请先确认上次是否成功，再作为新单提交。", 409)
-                    if previous["shipment_id"] is None:
-                        raise AppError("本次提交的记录已被删除，不会重复创建。请重新新建。", 409)
-                    return self._list_shipments_with_connection(conn, user, {"id": previous["shipment_id"]})[0]
+                replay = self._previous_shipment(conn, user, store_id, request_key, digest)
+                if replay is not None:
+                    return replay
+            if scanned:
+                raw_items, allocation_rows = pospal_receipts.allocate(conn, store_id, payload["receipts"], prepared)
+                if gifts:
+                    raw_items = pospal_receipts.add_gifts(conn, raw_items, gifts)
+            elif re.fullmatch(r"[0-9]{21}", store_order_no) and conn.execute(
+                """SELECT 1 FROM receipt_allocations a JOIN shipments s ON s.id=a.shipment_id
+                   WHERE s.store_id=? AND a.sn=? LIMIT 1""", (store_id, store_order_no)
+            ).fetchone():
+                raise AppError("这张小票已扫码录单，请从小票入口核对剩余可寄数量。", 409)
             self._validate_shipment_links(conn, store_id, context)
             items = self._resolve_items(conn, raw_items, allow_materials=special)
             existing = conn.execute(
@@ -3213,9 +3257,22 @@ class Database:
 
             shipment_id = cursor.lastrowid
             self._insert_shipment_items(conn, shipment_id, items)
+            if scanned:
+                pospal_receipts.record(conn, shipment_id, allocation_rows)
             if request_key:
                 conn.execute("INSERT INTO shipment_submissions VALUES (?,?,?,?)", (store_id, request_key, digest, shipment_id))
         return self.get_shipment(shipment_id, user)
+
+    def _previous_shipment(self, conn, user, store_id, request_key, digest):
+        previous = conn.execute("SELECT * FROM shipment_submissions WHERE store_id=? AND request_key=?",
+                                (store_id, request_key)).fetchone()
+        if not previous:
+            return None
+        if previous["payload_hash"] != digest:
+            raise AppError("本次提交内容已变化。请先确认上次是否成功，再作为新单提交。", 409)
+        if previous["shipment_id"] is None:
+            raise AppError("本次提交的记录已被删除，不会重复创建。请重新新建。", 409)
+        return self._list_shipments_with_connection(conn, user, {"id": previous["shipment_id"]})[0]
 
     def submission_status(self, user, query):
         kind = query.get("kind")
@@ -3351,6 +3408,8 @@ class Database:
                 raise AppError("无权编辑这个发货单。", 403)
             if shipment["inventory_source_kind"] != "express":
                 raise AppError("仓库已扫码核对，不能修改任务明细。", 409)
+            if conn.execute("SELECT 1 FROM receipt_allocations WHERE shipment_id=? LIMIT 1", (shipment_id,)).fetchone():
+                raise AppError("扫码单已关联小票。请在允许删除时删除原单后重扫。", 409)
             if shipment["status"] != "待处理":
                 raise AppError("只有待处理订单可以编辑商品。", 409)
             if shipment["booking_status"] not in BOOKING_EDITABLE_STATUSES:
@@ -3490,7 +3549,12 @@ class Database:
             query_text = str(filters["q"]).strip()
             q = f"%{query_text}%"
             business_parts = business_search_parts(query_text)
-            if business_parts:
+            if re.fullmatch(r"[0-9]{21}", query_text):
+                where.append("""(shipments.id IN (SELECT shipment_id FROM receipt_allocations WHERE sn=?)
+                    OR shipments.business_id LIKE ? OR shipments.store_order_no LIKE ? OR shipments.tracking_no LIKE ?
+                    OR shipments.phone LIKE ? OR shipments.address LIKE ? OR shipments.recipient_name LIKE ?)""")
+                params.extend([query_text, q, q, q, q, q, q])
+            elif business_parts:
                 date_text, business_store_id, order_text = business_parts
                 if business_store_id is not None:
                     where.append(
@@ -3592,6 +3656,7 @@ class Database:
             if column not in excluded
         )
         sql = f"""SELECT {selected_columns}, stores.kind AS store_kind,
+            (SELECT COUNT(DISTINCT a.sn) FROM receipt_allocations a WHERE a.shipment_id=shipments.id) AS receipt_count,
             EXISTS(SELECT 1 FROM tracking_jobs tj WHERE tj.kind='shipment' AND tj.record_id=shipments.id
                 AND tj.revision=shipments.tracking_revision AND tj.state IN ('queued','running')) AS tracking_queued,
             original.business_id AS original_business_id, original.store_order_no AS original_store_order_no,
@@ -3676,6 +3741,15 @@ class Database:
                 limit=page_size,
                 offset=(current_page - 1) * page_size,
             )
+            # Only enrich an already-authorized page. Labels, exports, and the
+            # inventory feed must not receive the original receipt numbers.
+            scanned = {row["id"]: row for row in rows if row["receipt_count"]}
+            if scanned:
+                marks = ",".join("?" for _ in scanned)
+                for entry in conn.execute(f"""SELECT shipment_id,sn,barcode,quantity FROM receipt_allocations
+                        WHERE shipment_id IN ({marks}) ORDER BY rowid""", list(scanned)):
+                    groups = scanned[entry["shipment_id"]].setdefault("receipt_groups", {})
+                    groups.setdefault(entry["sn"], []).append({"barcode":entry["barcode"], "quantity":entry["quantity"]})
             from inventory_integration import plans_for_board
             plans = plans_for_board(conn, user, filters)
         return {

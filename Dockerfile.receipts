@@ -1,0 +1,8 @@
+FROM python:3.11-slim
+ENV OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 HOME=/tmp
+WORKDIR /opt/reader
+COPY requirements-ocr.txt .
+RUN pip install --no-cache-dir --only-binary=:all: --no-deps -r requirements-ocr.txt && python -c "from rapidocr_onnxruntime import RapidOCR; RapidOCR(intra_op_num_threads=2,inter_op_num_threads=1)"
+COPY receipt_reader.py .
+USER 1000:1000
+CMD ["python","-B","-u","/opt/reader/receipt_reader.py","--serve"]
