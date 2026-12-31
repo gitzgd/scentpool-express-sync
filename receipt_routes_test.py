@@ -93,6 +93,7 @@ class ReceiptRoutes(unittest.TestCase):
             self.assertEqual(len(rows),3)
             self.assertTrue(all(r["settlement_store_id"]==dest and r["store_id"]==source for r in rows))
             self.assertEqual(sum(x["quantity"] for r in rows for x in r["receipt_allocations"]),7)
+            self.assertTrue(all(x["prior_qty"]==0 for r in rows for x in r["receipt_allocations"]))
             self.assertEqual(sum(x["quantity"] for r in rows for x in r["items"]),9)
             self.assertNotIn("138000",str(rows))
             self.assertNotIn(FIRST,str(rows))

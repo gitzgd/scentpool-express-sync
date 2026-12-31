@@ -10,7 +10,7 @@
 | [拍照与扫码录单试点](receipt-intake.md) | 按店绑定授权，统一拍照与输入查单、按收银店外派、多票合寄、多地址分寄、逐地址加赠和独立备注、已开通门店普通寄件强制查单 | `pospal_receipts.py`, `receipt_photo.py`, `static/receipts.js`, `receipt_browser_check.py` |
 | [发货单](shipment-pagination.md) | 门店创建、选品局部即时更新、近期记录独立读取、服务端分页看板、筛选、编辑限制、总部处理 | `database.py`, `server.py`, `static/app.js` |
 | [收件信息编辑](recipient-editing.md) | 总部/本店待处理订单姓名电话地址编辑、取号锁定、并发冲突与旧预览保护 | `database.py`, `server.py`, `static/app.js` |
-| [售后与合作发货](special-shipments.md) | 补发/换货/博主/样品分类、合作团队隔离、同店关联、临时物料、幂等提交和分类统计 | `shipment_types.py`, `database.py`, `server.py`, `static/special.js` |
+| [售后与合作发货](special-shipments.md) | [退回及物流核算依据](../decisions/ADR-0018-returns-projection.md)、 补发/换货/博主/样品分类、合作团队隔离、同店关联、临时物料、幂等提交和分类统计 | `shipment_types.py`, `database.py`, `server.py`, `static/special.js` |
 | [退货单](return-carrier-autodetect.md) | 门店创建、单号去空白与查重、快递公司自动识别、总部看板、商品快照、退货物流 | `database.py`, `tracking.py`, `server.py`, `static/app.js` |
 | [发货与签收时间完整性](shipment-time-integrity.md) | 写入约束、证据等级、历史聚合预览与受控修复 | `database.py`, `tracking.py`, `manage.py` |
 | 物流 | 快递100查询、自动/手动同步、签收更新 | `tracking.py`, `server.py` |
