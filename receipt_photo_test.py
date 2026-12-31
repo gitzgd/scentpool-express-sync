@@ -93,7 +93,7 @@ class ReceiptChecks(unittest.TestCase):
         from inventory_backup import before_receipts, verify_counts
         self.assertIsNone(before_receipts(self.db))
         with self.db.connect() as conn:
-            conn.execute("DROP TABLE receipt_allocations")
+            conn.execute("DROP TABLE receipt_dispatch")
         baseline = before_receipts(self.db)
         self.assertIsNotNone(baseline)
         self.db.initialize()

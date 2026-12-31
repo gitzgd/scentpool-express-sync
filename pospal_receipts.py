@@ -23,6 +23,11 @@ _lock = threading.Lock()
 
 
 def migrate(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS receipt_dispatch (
+        shipment_id INTEGER PRIMARY KEY REFERENCES shipments(id) ON DELETE CASCADE,
+        settlement_store_id INTEGER NOT NULL REFERENCES stores(id),
+        group_key TEXT NOT NULL, part INTEGER NOT NULL, parts INTEGER NOT NULL,
+        UNIQUE(group_key,part))""")
     conn.execute("""CREATE TABLE IF NOT EXISTS receipt_allocations (
         shipment_id INTEGER NOT NULL REFERENCES shipments(id) ON DELETE CASCADE,
         account TEXT NOT NULL, ticket_uid TEXT NOT NULL, sn TEXT NOT NULL,
@@ -115,10 +120,73 @@ def load_release_config():
         if not routes or any(prefix != "CHAIN_" for prefix, _ in routes.values()):
             raise ValueError()
         os.environ.update(values)
-        print("RECEIPT_ROUTES_READY", len(routes), flush=True)
+        load_extension()
+        print("RECEIPT_ROUTES_READY", len(_routes()), flush=True)
     except (AppError, ValueError, TypeError, RecursionError):
         os.environ["SCENTPOOL_POSPAL_ROUTES"] = "{}"
         print("RECEIPT_CONFIG_INVALID_MANUAL_ONLY", flush=True)
+
+
+def load_extension():
+    """Install reviewed store-specific bindings without granting cross-store browser access."""
+    raw = os.getenv("SCENTPOOL_RECEIPT_EXTENSION")
+    if not raw:
+        return
+    old = os.environ["SCENTPOOL_POSPAL_ROUTES"]
+    try:
+        cfg = json.loads(raw)
+        routes = json.loads(old)
+        sid, account, items = cfg["store"], cfg["account"], cfg["items"]
+        if sid in routes or not items or not isinstance(account,str):
+            raise ValueError()
+        routes[sid] = dict(profile="separate",accounts=[account])
+        os.environ["SCENTPOOL_POSPAL_ROUTES"] = json.dumps(routes)
+        _routes()
+        target, callers = cfg["settlement"], cfg["initiators"]
+        if (target not in routes or target in callers or not set(callers) <= set(routes)
+                or not all(isinstance(k, str) and k and isinstance(v,list) and len(v)==2
+                        and all(isinstance(x,str) and x.strip() for x in v)
+                        for k,v in items.items())
+                or len({v[1] for v in items.values()}) != len(items)
+                or not cfg["id"] or not cfg["key"]):
+            raise ValueError()
+        if not re.fullmatch("[0-9a-f]{64}",cfg["audit_digest"]):
+            raise ValueError()
+        os.environ.update(SCENTPOOL_AUDIT_DIGEST=cfg["audit_digest"],
+            SCENTPOOL_POSPAL_SEPARATE_APP_ID=cfg["id"],
+            SCENTPOOL_POSPAL_SEPARATE_APP_KEY=cfg["key"],
+            SCENTPOOL_ITEM_LINKS=json.dumps({account:items}),
+            SCENTPOOL_SETTLEMENT=json.dumps({k:target for k in callers}))
+        print("RECEIPT_EXTENSION_READY",len(items),flush=True)
+    except (AppError, KeyError, TypeError, ValueError, AttributeError):
+        os.environ["SCENTPOOL_POSPAL_ROUTES"] = old
+        print("RECEIPT_EXTENSION_DISABLED",flush=True)
+
+
+def partner(user):
+    if not enabled(user):
+        return ""
+    target = json.loads(os.getenv("SCENTPOOL_SETTLEMENT","{}")).get(str(user["store_id"]))
+    return target if target and target in _routes() and target!=str(user["store_id"]) else ""
+
+
+def settlement(user, mode):
+    if mode == "local":
+        return user
+    target = partner(user)
+    if mode != "delegated" or not target:
+        raise AppError("本店没有该外派结算权限。",403)
+    return dict(user,store_id=int(target))
+
+
+def canonical(account, uid, raw):
+    links = json.loads(os.getenv("SCENTPOOL_ITEM_LINKS", "{}")).get(account)
+    if links is None:
+        return raw
+    pair = links.get(raw)
+    if not pair or pair[0] != uid:
+        raise AppError("本店收银码未核准或商品已变更，请联系总部核实。",409)
+    return pair[1]
 
 
 def _accounts(user):
@@ -338,6 +406,7 @@ def _read(accounts, sn, deadline):
         raise AppError("这是作废单或退货单，请扫有效销售小票。", 422)
     lines = {}
     for code, product, qty in _items(sale):
+        code = canonical(account, product, code)
         item = lines.setdefault(
             code,
             {"barcode": code, "product_uid": product, "purchased": 0, "refunded": 0},
@@ -368,6 +437,7 @@ def _read(accounts, sn, deadline):
         if _flag(ret.get("reversed")):
             continue
         for code, product, qty in _items(ret, refund=True):
+            code = canonical(account, product, code)
             if code not in lines or lines[code]["product_uid"] != product:
                 raise AppError("退货商品与原单不符，请核对。", 422)
             lines[code]["refunded"] += qty
@@ -413,6 +483,10 @@ def verify_number(user, number):
 
 
 def available(conn, store_id, account, ticket):
+    # The same till can settle for another shop. Never expose another store's orders.
+    owner = next((k for k,(_,tills) in _routes().items() if account in tills),str(store_id))
+    if not conn.execute("SELECT 1 FROM stores WHERE id=? AND active=1 AND kind='store'", (owner,)).fetchone():
+        raise AppError("收银门店已停用。",409)
     # Snapshot all existing reservations including parcels awaiting printing, across dates.
     rows = conn.execute(
         """SELECT a.*,s.store_id,s.business_id FROM receipt_allocations a
@@ -420,10 +494,14 @@ def available(conn, store_id, account, ticket):
         WHERE a.account=? AND (a.ticket_uid=? OR a.sn=?)""",
         (account, ticket["uid"], ticket["sn"]),
     ).fetchall()
+    candidates = {int(store_id),int(owner)}
+    candidates.update(int(k) for k,v in json.loads(os.getenv("SCENTPOOL_SETTLEMENT","{}")).items()
+                      if str(v)==owner)
+    marks = ",".join("?" for _ in candidates)
     if conn.execute(
-        """SELECT 1 FROM shipments WHERE store_id=?
+        f"""SELECT 1 FROM shipments WHERE store_id IN ({marks})
            AND trim(store_order_no, ' :：')=? LIMIT 1""",
-        (store_id, ticket["sn"]),
+        (*candidates, ticket["sn"]),
     ).fetchone():
         raise AppError("已有使用该流水号的人工订单，请先核对原订单。", 409)
     lines = {i["barcode"]: dict(i, allocated=0) for i in ticket["lines"]}
@@ -458,7 +536,7 @@ def available(conn, store_id, account, ticket):
 
 
 def lookup(db, user, payload):
-    if not isinstance(payload, dict) or set(payload) != {"sn"}:
+    if not isinstance(payload, dict) or set(payload) - {"sn","settlement"} or "sn" not in payload:
         raise AppError("请提供小票流水号。")
     if not enabled(user):
         raise AppError("当前账号未开通扫码录单。", 403)
@@ -468,7 +546,8 @@ def lookup(db, user, payload):
             (user["store_id"],),
         ).fetchone():
             raise AppError("门店已停用。", 403)
-    [(account, ticket)] = read_tickets(user, [payload["sn"]])
+    till = settlement(user, payload.get("settlement","local"))
+    [(account, ticket)] = read_tickets(till, [payload["sn"]])
     with db.connect_readonly() as conn:
         return available(conn, user["store_id"], account, ticket)
 
@@ -540,3 +619,46 @@ def record(conn, shipment_id, rows):
         VALUES (?,?,?,?,?,?,?,?,?)""",
         [(shipment_id, *r) for r in rows],
     )
+
+
+def parcels(conn, rows, gifts, extra, primary):
+    """Partition one locked reservation. Additional addresses take from the first."""
+    from database import re_phone_ok
+    if not isinstance(extra, list) or len(extra)>9:
+        raise AppError("每次支持 1 至 10 个地址。")
+    left = [list(row) for row in rows]
+    rest = Counter(gifts)
+    output = []
+    def parcel(contact,selected,bonus):
+        qty = Counter()
+        for row in selected:
+            qty[row[4]] += row[-1]
+        if not qty:
+            raise AppError("每个地址至少分配一件小票商品。")
+        items = [{"barcode":k,"quantity":v} for k,v in qty.items()]
+        return contact,add_gifts(conn,items,bonus),selected
+    for index,part in enumerate(extra,2):
+        if (not isinstance(part,dict) or set(part)!={"recipient_name","address","phone","items","gifts"}
+                or not all(isinstance(part[k],str) for k in ("recipient_name","phone","address"))):
+            raise AppError("请检查拆分地址与商品。")
+        name,phone,address = (part[k].strip() for k in ("recipient_name","phone","address"))
+        if not (0<len(name)<=100 and 0<len(phone)<=80 and re_phone_ok(phone) and 0<len(address)<=1000):
+            raise AppError(f"请检查地址 {index} 的收件人、电话和地址。")
+        bonus = gift_selection(part["gifts"])
+        for code,qty in bonus.items():
+            if qty>rest[code]:
+                raise AppError("分配的赠品超过已选数量。",409)
+            rest[code]-=qty
+        selected=[]
+        for code,qty in gift_selection(part["items"]).items():
+            for row in left:
+                if row[4]==code and row[-1] and qty:
+                    take=min(qty,row[-1])
+                    row[-1]-=take
+                    qty-=take
+                    selected.append((*row[:-1],take))
+            if qty:
+                raise AppError("拆分数量超过本次邮寄，请核对各地址。",409)
+        output.append(parcel((name,phone,address), selected, bonus))
+    first=parcel(primary,[tuple(r) for r in left if r[-1]],+rest)
+    return [first,*output]

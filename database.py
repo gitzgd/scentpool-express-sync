@@ -3125,6 +3125,12 @@ class Database:
             raise AppError("提交标识无效，请刷新新建页面后重试。")
         import pospal_receipts
         scanned = "receipts" in payload
+        mode = payload.get("settlement", "local")
+        extra = payload.get("extra_addresses", [])
+        if not scanned and ("extra_addresses" in payload or "settlement" in payload):
+            raise AppError("拆分地址和外派结算需要先核实小票。")
+        if scanned:
+            till = pospal_receipts.settlement(user,mode)
         if "gifts" in payload and not scanned:
             raise AppError("加赠商品需要关联小票。")
         gifts = pospal_receipts.gift_selection(payload.get("gifts", []))
@@ -3146,6 +3152,8 @@ class Database:
             **({"store_order_no": store_order_no} if not special else {}),
             **({"receipts": payload["receipts"]} if scanned else {}),
             **({"gifts": gifts} if gifts else {}),
+            **({"extra_addresses":extra} if extra else {}),
+            **({"settlement":mode} if mode!="local" else {}),
         }, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
         if not recipient_name:
@@ -3167,7 +3175,7 @@ class Database:
                     return replay
             if payload.get("extras"):
                 raise AppError("赠品选择方式已更新，请刷新后选择赠品和数量。", 409)
-            prepared = pospal_receipts.prepare(user, payload["receipts"])
+            prepared = pospal_receipts.prepare(till, payload["receipts"])
             store_order_no = "YP-" + secrets.token_hex(8).upper()
         elif not isinstance(raw_items, list) or not raw_items:
             raise AppError("请至少选择一个货品。")
@@ -3202,63 +3210,76 @@ class Database:
                     return replay
             if scanned:
                 raw_items, allocation_rows = pospal_receipts.allocate(conn, store_id, payload["receipts"], prepared)
-                if gifts:
-                    raw_items = pospal_receipts.add_gifts(conn, raw_items, gifts)
+                parcels = pospal_receipts.parcels(conn, allocation_rows, gifts, extra, (recipient_name,phone,address))
+                group_key = secrets.token_hex(16)
             elif re.fullmatch(r"[0-9]{21}", store_order_no) and conn.execute(
                 """SELECT 1 FROM receipt_allocations a JOIN shipments s ON s.id=a.shipment_id
-                   WHERE s.store_id=? AND a.sn=? LIMIT 1""", (store_id, store_order_no)
+                   LEFT JOIN receipt_dispatch rd ON rd.shipment_id=s.id
+                   WHERE (s.store_id=? OR rd.settlement_store_id=?) AND a.sn=? LIMIT 1""", (store_id,store_id,store_order_no)
             ).fetchone():
                 raise AppError("这张小票已扫码录单，请从小票入口核对剩余可寄数量。", 409)
             self._validate_shipment_links(conn, store_id, context)
-            items = self._resolve_items(conn, raw_items, allow_materials=special)
-            existing = conn.execute(
-                """
-                SELECT id, business_id
-                FROM shipments
-                WHERE order_date = ? AND store_id = ? AND store_order_no = ?
-                """,
-                (order_date, store_id, store_order_no),
-            ).fetchone()
-            if existing:
-                raise AppError(
-                    f"今天的门店订单号 {store_order_no} 已经提交过。",
-                    409,
-                    {"shipment_id": existing["id"], "business_id": existing["business_id"]},
-                )
-            try:
-                cursor = conn.execute(
+            if not scanned:
+                parcels = [((recipient_name,phone,address),raw_items,[])]
+            for index, (contact, raw_items, allocation_rows) in enumerate(parcels,1):
+                recipient_name,phone,address=contact
+                if index>1:
+                    store_order_no="YP-"+secrets.token_hex(8).upper()
+                    business_id=shipment_business_id(order_date,store_id,store_order_no)
+                items = self._resolve_items(conn, raw_items, allow_materials=special)
+                existing = conn.execute(
                     """
-                    INSERT INTO shipments (
-                        order_date, business_id, store_id, store_name_snapshot, created_by, recipient_name, phone, address,
-                        store_order_no, remark, status, created_at, updated_at,
-                        shipment_type, internal_note, cooperation_subject, original_shipment_id, related_return_id
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '待处理', ?, ?, ?, ?, ?, ?, ?)
+                    SELECT id, business_id
+                    FROM shipments
+                    WHERE order_date = ? AND store_id = ? AND store_order_no = ?
                     """,
-                    (
-                        order_date,
-                        business_id,
-                        store_id,
-                        store["name"],
-                        user["id"],
-                        recipient_name,
-                        phone,
-                        address,
-                        store_order_no,
-                        remark,
-                        now,
-                        now,
-                        shipment_type, context["internal_note"], context["cooperation_subject"],
-                        context["original_shipment_id"], context["related_return_id"],
-                    ),
-                )
-            except sqlite3.IntegrityError as exc:
-                raise AppError("同一门店同一天的订单号不能重复。", 409) from exc
+                    (order_date, store_id, store_order_no),
+                ).fetchone()
+                if existing:
+                    raise AppError(
+                        f"今天的门店订单号 {store_order_no} 已经提交过。",
+                        409,
+                        {"shipment_id": existing["id"], "business_id": existing["business_id"]},
+                    )
+                try:
+                    cursor = conn.execute(
+                        """
+                        INSERT INTO shipments (
+                            order_date, business_id, store_id, store_name_snapshot, created_by, recipient_name, phone, address,
+                            store_order_no, remark, status, created_at, updated_at,
+                            shipment_type, internal_note, cooperation_subject, original_shipment_id, related_return_id
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '待处理', ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            order_date,
+                            business_id,
+                            store_id,
+                            store["name"],
+                            user["id"],
+                            recipient_name,
+                            phone,
+                            address,
+                            store_order_no,
+                            remark,
+                            now,
+                            now,
+                            shipment_type, context["internal_note"], context["cooperation_subject"],
+                            context["original_shipment_id"], context["related_return_id"],
+                        ),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise AppError("同一门店同一天的订单号不能重复。", 409) from exc
 
-            shipment_id = cursor.lastrowid
-            self._insert_shipment_items(conn, shipment_id, items)
-            if scanned:
-                pospal_receipts.record(conn, shipment_id, allocation_rows)
+                shipment_id = cursor.lastrowid
+                self._insert_shipment_items(conn, shipment_id, items)
+                if scanned:
+                    pospal_receipts.record(conn, shipment_id, allocation_rows)
+                    conn.execute("INSERT INTO receipt_dispatch VALUES (?,?,?,?,?)",
+                                 (shipment_id,till["store_id"],group_key,index,len(parcels)))
+                if index==1:
+                    first_shipment=shipment_id
+            shipment_id=first_shipment
             if request_key:
                 conn.execute("INSERT INTO shipment_submissions VALUES (?,?,?,?)", (store_id, request_key, digest, shipment_id))
         return self.get_shipment(shipment_id, user)
@@ -3746,6 +3767,12 @@ class Database:
             scanned = {row["id"]: row for row in rows if row["receipt_count"]}
             if scanned:
                 marks = ",".join("?" for _ in scanned)
+                for d in conn.execute(f"""SELECT d.*,s.name AS settlement_name
+                    FROM receipt_dispatch d JOIN stores s ON s.id=d.settlement_store_id
+                    WHERE d.shipment_id IN ({marks})""",list(scanned)):
+                    scanned[d["shipment_id"]]["distribution"] = dict(settlement=d["settlement_name"],
+                        delegated=d["settlement_store_id"]!=scanned[d["shipment_id"]]["store_id"],
+                        index=d["part"],count=d["parts"],group=d["group_key"][:10])
                 for entry in conn.execute(f"""SELECT shipment_id,sn,barcode,quantity FROM receipt_allocations
                         WHERE shipment_id IN ({marks}) ORDER BY rowid""", list(scanned)):
                     groups = scanned[entry["shipment_id"]].setdefault("receipt_groups", {})

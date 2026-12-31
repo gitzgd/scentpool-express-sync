@@ -1,7 +1,7 @@
 /* Pilot is opt-in per authenticated store. The server re-reads every receipt on save. */
 window.ReceiptEntry = (() => {
   "use strict";
-  function mount(form,photoEnabled=false,giftCatalog=[]) {
+  function mount(form,photoEnabled=false,giftCatalog=[],canDelegate=false) {
     const orderNo = form.querySelector("#store_order_no");
     const manualItems = form.querySelector("#itemsBox");
     const submit = form.querySelector('[type="submit"]');
@@ -13,6 +13,7 @@ window.ReceiptEntry = (() => {
     root.className = "receipt-entry";
     root.innerHTML = `
       <div class="re-body">
+        ${canDelegate?'<label class="re-owner">收银门店<select class="select re-settlement"><option value="local">本店收银</option><option value="delegated">外派 · 告庄店结算</option></select></label>':""}
         <div class="re-code">
           <input class="input" aria-label="银豹单据号" placeholder="输入 21 位单据号" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="search" spellcheck="false">
           <button type="button" class="btn primary" data-action="find">查询</button>
@@ -124,6 +125,111 @@ window.ReceiptEntry = (() => {
       $(".re-feedback span").textContent = text;
       $(".re-feedback").classList.toggle("re-error", bad);
     }
+
+    const destinations=document.createElement("section");
+    destinations.className="re-destinations field full";
+    destinations.innerHTML=`<div class="re-first"></div><div class="re-cards"></div>
+      <button type="button" class="btn secondary" data-split>＋ 拆分快递地址</button>
+      <div class="re-check" role="status"></div>`;
+    remark.closest(".field").before(destinations);
+    const split=destinations.querySelector("[data-split]"), cards=destinations.querySelector(".re-cards");
+    const check=destinations.querySelector(".re-check"), first=destinations.querySelector(".re-first");
+    const settlement=root.querySelector(".re-settlement");
+    const places=[];
+    let splitOK=true, signature="", choices=[];
+    function makeCard() {
+      if(locked||pending||places.length>=9)return;
+      const card=document.createElement("div");
+      card.className="re-destination";
+      card.innerHTML=`<header><strong></strong><button type="button" class="btn secondary small">移除</button></header>
+        <div class="re-contact"><label>姓名<input class="input" maxlength="100" required autocomplete="off"></label>
+        <label>联系电话<input class="input" inputmode="tel" maxlength="80" required autocomplete="off"></label></div>
+        <label>快递地址<textarea class="textarea" maxlength="1000" rows="2" required autocomplete="off"></textarea></label>
+        <div class="re-delivery-lines"></div>`;
+      const place={card,qty:new Map(),fields:card.querySelectorAll(".re-contact input,textarea")};
+      places.push(place);
+      cards.appendChild(card);
+      signature="";
+      card.querySelector("header button").onclick=()=>{
+        if(locked||pending)return;
+        if(([...place.fields].some(f=>f.value)||[...place.qty.values()].some(Boolean)) &&
+          !confirm("移除这个地址？已分配的商品将回到地址 1。"))return;
+        places.splice(places.indexOf(place),1);
+        card.remove();totals();
+      };
+      totals();
+      place.fields[0].focus();
+    }
+    split.onclick=makeCard;
+    function distribute(items,picked,count,left,added) {
+      splitOK=true;
+      if(settlement)settlement.disabled=locked||pending||processingPhoto||scans.length>0||!camera.hidden;
+      destinations.hidden=!scans.length&&!places.length;
+      split.disabled=locked||pending||count<=places.length+1||places.length>=9;
+      receiver.querySelector("h2").textContent=places.length?"地址 1 · 收件信息":"收件信息";
+      if(!places.length){first.replaceChildren();check.textContent="";return;}
+      choices=[...Array.from(items,([barcode,x])=>({barcode,...x,gift:false,key:"s"+barcode})),
+        ...picked.map(x=>({...x,gift:true,key:"g"+x.barcode}))];
+      const fingerprint=JSON.stringify(choices.map(x=>x.key));
+      const sum=(p,g)=>choices.reduce((n,x)=>n+(x.gift===g?(p.qty.get(x.key)||0):0),0);
+      for(const [i,p] of places.entries()){
+        if(fingerprint!==signature) {
+          const keep=new Set(choices.map(x=>x.key));
+          for(const k of p.qty.keys())if(!keep.has(k))p.qty.delete(k);
+          const box=p.card.querySelector(".re-delivery-lines");
+          box.innerHTML=choices.map((x,j)=>`<div class="re-sku" data-sku="${j}">
+            <span>${x.gift?"加赠 · ":""}${escapeHtml(x.name)}</span>
+            <div class="re-count"><button type="button" data-step="-1" aria-label="减少分配">−</button>
+            <input inputmode="numeric" aria-label="分配 ${escapeHtml(x.name)}" value="${p.qty.get(x.key)||0}">
+            <button type="button" data-step="1" aria-label="增加分配">+</button></div></div>`).join("");
+          p.inputs=Array.from(box.querySelectorAll("input"));
+          p.inputs.forEach((el,j)=>{
+            const x=choices[j];
+            const change=v=>{
+              const others=places.reduce((n,a)=>n+(a===p?0:a.qty.get(x.key)||0),0);
+              const q=Math.min(Math.max(x.quantity-others,0), Math.max(0,v));
+              p.qty.set(x.key,q);el.value=String(q);totals();
+            };
+            el.onfocus=()=>el.select();
+            el.oninput=()=>{let v=el.value.normalize("NFKC").trim();if(!/^[0-9]{0,6}$/.test(v)){el.value=p.qty.get(x.key)||0;return;}change(Number(v));if(!v)el.select();};
+            el.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();el.blur();}};
+            for(const b of el.parentNode.querySelectorAll("button"))b.onclick=()=>change((p.qty.get(x.key)||0)+Number(b.dataset.step));
+          });
+        }
+        const subtotal=sum(p,false);
+        if(!subtotal)splitOK=false;
+        p.card.querySelector("strong").textContent=`地址 ${i+2} · ${subtotal} 件${sum(p,true)?" + 赠 "+sum(p,true):""}`;
+      }
+      signature=fingerprint;
+      let remain=0,more=false;
+      first.innerHTML=`<strong>地址 1 · 剩余商品自动分配</strong>`+choices.map((x,j)=>{
+        const free=x.quantity-places.reduce((n,p)=>n+(p.qty.get(x.key)||0),0);
+        for(const p of places){
+          const el=p.inputs[j];
+          el.previousElementSibling.disabled=!p.qty.get(x.key);
+          el.nextElementSibling.disabled=free<=0;
+        }
+        if(free<0)more=true;
+        if(!x.gift)remain+=free;
+        return `<div class="re-sku"><span>${x.gift?"加赠 · ":""}${escapeHtml(x.name)}</span><b>× ${free}</b></div>`;
+      }).join("");
+      splitOK=splitOK&&!more&&remain>0;
+      const prior=scans.flatMap(t=>t.lines).reduce((n,l)=>n+l.allocated,0);
+      check.classList.toggle("error",!splitOK);
+      check.textContent=(splitOK?`${places.length+1} 个地址 · 本次寄 ${count} 件${added?" + 加赠 "+added+" 件":""}`:
+        more?"超出本次邮寄数量，请减少分配。":"每个地址至少分配 1 件小票商品。")+
+        `\n小票净购 ${count+left+prior} 件${prior?" · 此前已分配 "+prior+" 件":""} · ${left?"还有 "+left+" 件本次不寄":"已全部分配"}`;
+    }
+    function options(){
+      const data={};
+      if(settlement?.value==="delegated")data.settlement="delegated";
+      if(places.length)data.extra_addresses=places.map(p=>{
+        const rows=gift=>choices.filter(x=>x.gift===gift&&p.qty.get(x.key)>0)
+          .map(x=>({barcode:x.barcode,quantity:p.qty.get(x.key)}));
+        return {recipient_name:p.fields[0].value.trim(),phone:p.fields[1].value.trim(),address:p.fields[2].value.trim(),items:rows(false),gifts:rows(true)};
+      });
+      return data;
+    }
     function totals() {
       const items = new Map();
       let count = 0, left = 0;
@@ -137,6 +243,7 @@ window.ReceiptEntry = (() => {
       const picked = gifts.filter(g=>g.quantity);
       const added = picked.reduce((n,g)=>n+g.quantity,0);
       const total = count+added;
+      distribute(items,picked,count,left,added);
       extras.querySelector("summary span").textContent = added ? `${picked.length} 款 · ${added} 件` : `选填 · ${gifts.length} 款`;
       extras.querySelectorAll("[data-gift]").forEach(el=>{
         const sales = items.get(gifts[el.dataset.gift].barcode)?.quantity || 0;
@@ -152,8 +259,8 @@ window.ReceiptEntry = (() => {
       $(".re-mobile").hidden = !count;
       $(".re-mobile div").innerHTML = detail;
       if (!locked) {
-        submit.textContent = count ? `提交总部 · ${total} 件` : "提交总部";
-        submit.disabled = pending || unresolved || Boolean(input.value.trim()) || !count || scans.some(t=>!t.lines.some(l=>l.quantity)) || !camera.hidden;
+        submit.textContent = places.length ? `提交 ${places.length+1} 个地址 · ${total} 件` : count ? `提交总部 · ${total} 件` : "提交总部";
+        submit.disabled = !splitOK || pending || unresolved || Boolean(input.value.trim()) || !count || scans.some(t=>!t.lines.some(l=>l.quantity)) || !camera.hidden;
       }
       $('[data-action="dismiss"]').hidden = !unresolved && !input.value;
     }
@@ -201,6 +308,7 @@ window.ReceiptEntry = (() => {
       pending = value;
       input.readOnly = value;
       $(".re-list").inert = value;
+      destinations.inert=value||locked;
       extras.inert = value || locked;
       root.querySelectorAll(".re-photo-tools button").forEach(b=>b.disabled=value);
       $('[data-action="camera"]').disabled = $('[data-action="find"]').disabled = value;
@@ -234,7 +342,7 @@ window.ReceiptEntry = (() => {
       try {
         let t;
         for (let n = 0; n < 3; n++) {
-          t = await api("/api/receipts/lookup", {method:"POST", body:JSON.stringify({sn})});
+          t = await api("/api/receipts/lookup", {method:"POST", body:JSON.stringify(settlement?.value==="delegated"?{sn,settlement:"delegated"}:{sn})});
           if (!current()) return;
           if (!t.pending) break;
           if (n === 2) throw Error("本店未查到此单，可能输入或识别有误。请修改单据号后重查，刚收银请稍后重试。");
@@ -332,13 +440,13 @@ window.ReceiptEntry = (() => {
     draw();
     if (matchMedia("(pointer:fine)").matches) input.focus({preventScroll:true});
     return {
-      selectedGifts,
-      hasDraft: () => scans.length || selectedGifts().length || input.value.trim(),
+      selectedGifts,options,
+      hasDraft: () => places.length || scans.length || selectedGifts().length || input.value.trim(),
       working: () => locked || processingPhoto || pending || !camera.hidden,
       busy: () => locked || processingPhoto || pending || !camera.hidden || unresolved || Boolean(input.value.trim()),
-      lock(value) { locked = value; root.inert = value; extras.inert=value || pending; },
+      lock(value) { locked = value; root.inert = value; destinations.inert=value; extras.inert=value || pending; },
       selection() {
-        if (!scans.length || scans.some(t => !t.lines.some(l => l.quantity))) {
+        if (!splitOK || !scans.length || scans.some(t => !t.lines.some(l => l.quantity))) {
           message("每张小票至少寄一件，不寄的请移除。", true);
           root.scrollIntoView({block:"start"});
           return false;

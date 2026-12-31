@@ -41,6 +41,68 @@ class ReceiptRoutes(unittest.TestCase):
         auth.start()
         self.addCleanup(auth.stop)
 
+    def test_split_delegated(self):
+        import hashlib
+        from inventory_integration import receipt_audit
+        source,dest=self.other["store_id"],self.user["store_id"]
+        os.environ["SCENTPOOL_SETTLEMENT"]=json.dumps({str(source):str(dest)})
+        os.environ["SCENTPOOL_AUDIT_DIGEST"]=hashlib.sha256(("a"*64).encode()).hexdigest()
+        self.db.upsert_product({"barcode":"GIFT","name":"赠品测试","category":"赠品"})
+        data=sample()
+        def query(account,key,value,deadline):
+            return [data[value]] if account=="demo-1" and value in data else []
+        with patch.object(p,"_query",side_effect=query):
+            with self.assertRaises(AppError):
+                p.lookup(self.db,self.other,{"sn":FIRST})
+            with self.assertRaises(AppError):
+                p.lookup(self.db,self.user,{"sn":FIRST,"settlement":"delegated"})
+            ticket=p.lookup(self.db,self.other,{"sn":FIRST,"settlement":"delegated"})
+            for row in ticket["lines"]:row["quantity"]=row["available"]
+            def portion(qty):
+                return dict(recipient_name="演练",phone="13800000000",address="演练地址",
+                    gifts=[dict(barcode="GIFT",quantity=1)],
+                    items=[dict(barcode="DEMO-PRODUCT",quantity=qty)])
+            payload=dict(draft(ticket),settlement="delegated",extra_addresses=[portion(2),portion(1)],
+                         gifts=[dict(barcode="GIFT",quantity=2)])
+            create=lambda x:self.db.create_shipment(self.other,x)
+            for invalid in ([portion(6)],[portion(2),dict(portion(1),phone="x")],
+                    [portion(1),portion(1),portion(1)], [dict(portion(1),items=[])]):
+                with self.assertRaises(AppError):
+                    create(dict(payload,extra_addresses=invalid))
+                self.assertFalse(self.db.list_shipments(self.other,{}))
+            first=create(payload)
+            self.assertEqual(create(payload)["id"],first["id"])
+            with self.assertRaises(AppError):
+                create(dict(payload,submission_key="B"*22))
+            with self.assertRaises(AppError):
+                p.lookup(self.db,self.user,{"sn":FIRST})
+            batch=self.db.list_shipments_page(self.other,{},page=1,page_size=20)["shipments"]
+            self.assertEqual(len(batch),3)
+            self.assertTrue(all(r["distribution"]["delegated"] for r in batch))
+            self.assertEqual(len({r["distribution"]["group"] for r in batch}),1)
+            self.assertFalse(self.db.list_shipments(self.user,{}))
+            with self.assertRaises(AppError):receipt_audit(self.db,["Bearer "+"b"*64])
+            rows=receipt_audit(self.db,["Bearer "+"a"*64])["shipments"]
+            self.assertEqual(len(rows),3)
+            self.assertTrue(all(r["settlement_store_id"]==dest and r["store_id"]==source for r in rows))
+            self.assertEqual(sum(x["quantity"] for r in rows for x in r["receipt_allocations"]),7)
+            self.assertEqual(sum(x["quantity"] for r in rows for x in r["items"]),9)
+            self.assertNotIn("138000",str(rows))
+            self.assertNotIn(FIRST,str(rows))
+
+    def test_identity_map(self):
+        os.environ["SCENTPOOL_ITEM_LINKS"]=json.dumps({"solo":{"LOCAL":["11","DEMO-PRODUCT"]}})
+        sale=sample()[FIRST]
+        sale["ticketItems"]=sale["ticketItems"][:1]
+        line=sale["ticketItems"][0]
+        line["productBarcode"]="LOCAL"
+        with patch.object(p,"_query",return_value=[sale]):
+            result=p.lookup(self.db,self.other,{"sn":FIRST})
+            self.assertEqual(result["lines"][0]["barcode"],"DEMO-PRODUCT")
+            for k,v in [("productUid",91),("productBarcode","DEMO-PRODUCT")]:
+                with patch.dict(line,{k:v}), self.assertRaises(AppError):
+                    p.lookup(self.db,self.other,{"sn":FIRST})
+
     def test_routing(self):
         with patch.object(p.http.client, "HTTPSConnection") as http:
             client = http.return_value

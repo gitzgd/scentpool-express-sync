@@ -29,7 +29,7 @@ def before_plans(db):
 
 
 def before_receipts(db):
-    return before_table(db, 'receipt_allocations', 'receipts')
+    return before_table(db, 'receipt_dispatch', 'receipts')
 
 
 def before_table(db, table, scope):
