@@ -98,10 +98,8 @@ def run(tmp):
             page.wait_for_selector(".re-code input")
             assert not page.locator("[data-mode]").count()
             assert page.is_hidden("#store_order_no")
-            page.get_by_role("button", name="改用手工填写").click()
-            page.wait_for_selector("#store_order_no")
-            page.get_by_role("button", name="返回小票查单").click()
-            page.wait_for_selector(".re-code input")
+            assert not page.get_by_role("button", name="改用手工填写").count()
+            assert not page.locator("#itemsBox").count()
             inp = page.locator(".re-code input")
 
             def scan(sn, inp=inp):

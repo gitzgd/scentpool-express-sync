@@ -229,7 +229,10 @@ def main():
             with ThreadPoolExecutor(max_workers=2) as pool:
                 assert sorted(pool.map(submit, [0, 1])) == [201, 409]
             assert scan(THIRD)["lines"][0]["allocated"] == 1
-            create(dict(manual, store_order_no=FIRST))
+            expect_error(lambda: create(dict(manual, store_order_no=FIRST)), 409)
+            # A pre-pilot manual shipment still occupies its receipt.
+            with patch.object(pilot, "requires_receipt", return_value=False):
+                create(dict(manual, store_order_no=FIRST))
             expect_error(lambda: scan(FIRST), 409)
             with db.connect() as conn:
                 assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

@@ -41,17 +41,47 @@ class ReceiptChecks(unittest.TestCase):
                 with self.assertRaises(AppError):
                     self.db.create_shipment(self.user, dict(payload, store_order_no=sn))
             good = dict(payload, store_order_no=FIRST)
-            saved = self.db.create_shipment(self.user, good)
-            provider.reset_mock()
-            self.assertEqual(
-                saved["id"], self.db.create_shipment(self.user, good)["id"]
-            )
+            for number in (FIRST, "TEST-7", "123"):
+                with self.assertRaises(AppError) as error:
+                    self.db.create_shipment(self.user, dict(payload, store_order_no=number))
+                self.assertEqual(error.exception.status, 409)
+            with self.assertRaises(AppError):
+                self.db.create_shipment({"role":"admin"}, dict(good, store_id=self.user["store_id"]))
             provider.assert_not_called()
-            self.db.create_shipment(
-                self.user,
-                dict(payload, submission_key="y" * 18, store_order_no="TEST-7"),
-            )
+            # A pre-release success with a lost response must still replay.
+            with patch.object(sales, "requires_receipt", return_value=False):
+                saved = self.db.create_shipment(self.user, good)
+            self.assertEqual(saved["id"], self.db.create_shipment(self.user, good)["id"])
             provider.assert_not_called()
+
+    def test_receipt_evidence(self):
+        from inventory_integration import manual_evidence
+        a = "20250101"+"0"*13
+        self.assertNotEqual(manual_evidence(1, a), manual_evidence(2, a))
+        self.assertEqual([v["length"] for v in manual_evidence(1, a+"/"+a[:-1])], [21, 20])
+        self.assertNotIn(a, str(manual_evidence(1, a)))
+        self.assertEqual(manual_evidence(1, a)[0]["without_year"],
+                         manual_evidence(1, "2024"+a[4:])[0]["without_year"])
+        self.assertNotIn("without_year", manual_evidence(1, a[:-1])[0])
+        for invalid in ("备注", "1"*11, a+" "+a, a+"/123", "x"+a):
+            self.assertFalse(manual_evidence(1, invalid))
+
+    def test_manual_audit(self):
+        import hashlib
+        from inventory_integration import receipt_audit, manual_evidence
+        number = "20250101" + "0"*13
+        with patch.object(sales, "requires_receipt", return_value=False):
+            self.db.create_shipment(self.user, dict(recipient_name="演练", address="示例地址",
+                phone="13800000000", store_order_no=number,
+                items=[dict(barcode="DEMO-PRODUCT", quantity=1)]))
+        token = "m"*64
+        with patch.dict(os.environ, SCENTPOOL_AUDIT_DIGEST=hashlib.sha256(token.encode()).hexdigest()):
+            row, = receipt_audit(self.db, ["Bearer "+token])["shipments"]
+        self.assertTrue(row["created_at"])
+        self.assertEqual(row["manual_refs"], manual_evidence(self.user["store_id"], number))
+        self.assertFalse(row["items"][0]["gift"])
+        for text in ("示例地址", number, "13800000000", "store_order_no"):
+            self.assertNotIn(text,str(row))
 
     def test_relay(self):
         req = Mock(headers=Message())

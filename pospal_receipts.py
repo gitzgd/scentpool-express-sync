@@ -201,6 +201,11 @@ def _accounts(user):
     return accounts
 
 
+def requires_receipt(store_id):
+    """Use server-side routes even for older clients and HQ submissions."""
+    return str(store_id) in _routes()
+
+
 def enabled(user):
     return bool(_accounts(user))
 

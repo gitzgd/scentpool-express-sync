@@ -33,7 +33,7 @@ window.StoreUpdate = (() => {
         document.querySelector('dialog[open], [role="dialog"], [aria-busy="true"], fieldset:disabled, tr[data-dirty="1"]')) return true;
     if (state.editingShipmentId || state.editingShipmentRemarkId || state.editingShipmentShippingId) return true;
     const shipment = document.getElementById("shipmentForm"), receipt = shipment?.receipts;
-    if (shipment && state.user.receipt_scan && !receipt && !shipment.dataset.manual) return true;
+    if (shipment && state.user.receipt_scan && !receipt) return true;
     if (receipt?.working() || receipt?.busy() || receipt?.hasDraft()) return true;
     if ([shipment, document.getElementById("returnForm"), document.getElementById("specialShipmentForm")]
         .some(form => form && filled(form))) return true;

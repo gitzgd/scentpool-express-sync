@@ -14,7 +14,6 @@ const state = {
   statuses: ["待处理", "已发货", "已签收", "异常", "已取消"],
   returnStatuses: ["待查询", "运输中", "已签收", "异常", "已取消"],
   submitItems: [{ category: "", barcode: "", quantity: 1 }],
-  manualFor: null,
   submitDraft: { store_id: "", recipient_name: "", phone: "", address: "", store_order_no: "", remark: "" },
   returnItems: [{ category: "", barcode: "", quantity: 1 }],
   returnDraft: { store_id: "", tracking_no: "", sender_phone: "", remark: "" },
@@ -644,7 +643,7 @@ async function apiRequest(path, options = {}) {
   if (!response.ok) {
     if (response.status === 401 && location.pathname !== "/login") {
       invalidatePage({ clearIdentity: true });
-      state.manualFor = null; state.user = null;
+      state.user = null;
       navigate("/login");
     }
     const message = typeof data === "object" && data ? data.error : data;
@@ -770,7 +769,7 @@ async function loadMe() {
     state.user = data.user;
   } catch {
     if (epoch !== pageEpoch) return;
-    state.manualFor = null; state.user = null;
+    state.user = null;
   }
 }
 
@@ -1420,7 +1419,8 @@ async function renderSubmit() {
           <label for="store_id">门店</label>
           <select class="select" id="store_id" name="store_id" required>
             <option value="">选择门店</option>
-            ${state.stores.filter(store => store.kind !== "team").map((store) => `<option value="${store.id}" ${String(store.id) === String(state.submitDraft.store_id) ? "selected" : ""}>${escapeHtml(store.name)}</option>`).join("")}
+            ${state.stores.filter(store => store.kind !== "team").map(store =>
+              `<option value="${store.id}" ${store.receipt_required ? "disabled" : String(store.id) === String(state.submitDraft.store_id) ? "selected" : ""}>${escapeHtml(store.name)}${store.receipt_required ? " · 请用门店账号查单" : ""}</option>`).join("")}
           </select>
         </div>
       `
@@ -1486,13 +1486,8 @@ async function renderSubmit() {
   bindSubmit();
   if (state.user.receipt_scan) {
     const form=document.getElementById("shipmentForm");
-    if (state.manualFor === state.user.id && state.manualFor != null) {
-      form.dataset.manual = "1";
-      addIntakeSwitch(form, true);
-    } else {
-      form.closest(".grid-2").style.visibility="hidden";
-      void mountReceipts(form);
-    }
+    form.closest(".grid-2").style.visibility = "hidden";
+    void mountReceipts(form);
   }
   void loadSubmitRecent(currentView);
 }
@@ -1642,29 +1637,6 @@ function bindSubmitItems() {
   });
 }
 
-function addIntakeSwitch(form, manual) {
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "btn secondary";
-  btn.textContent = manual ? "返回小票查单" : "改用手工填写";
-  btn.style.minHeight = "42px";
-  btn.onclick = () => {
-    if (!form.isConnected || busyOperations.has(form.querySelector('[type="submit"]'))) return;
-    const rec = form.receipts;
-    if (rec?.working()) return;
-    if (rec?.hasDraft() && !confirm("改用手工填写将清除小票和加赠，收件信息会保留。继续吗？")) return;
-    if (manual && (form.querySelector("#store_order_no")?.value.trim() || state.submitItems.some(x=>x.barcode)) &&
-        !confirm("返回查单将清除手填单号和货品，收件信息会保留。继续吗？")) return;
-    captureSubmitDraft();
-    state.submitItems = [{ category: "", barcode: "", quantity: 1 }];
-    state.submitDraft.store_order_no = "";
-    state.manualFor = manual ? null : state.user.id;
-    void renderSubmit();
-  };
-  if (manual) form.prepend(btn);
-  else form.querySelector(".receipt-entry").append(btn);
-}
-
 let receiptAssets;
 async function mountReceipts(form) {
   try {
@@ -1682,13 +1654,22 @@ async function mountReceipts(form) {
     await receiptAssets;
     if (form.isConnected && state.user?.receipt_scan) {
       form.receipts = window.ReceiptEntry.mount(form, Boolean(state.user.receipt_photo), state.productsGrouped?.["赠品"] || [],Boolean(state.user.receipt_partner));
-      addIntakeSwitch(form, false);
     }
   } catch {
     receiptAssets = null;
     if (form.isConnected) {
-      state.manualFor = state.user.id;
-      await renderSubmit();
+      // Preserve the draft and never fall back to unverified products.
+      const warning = document.createElement("div");
+      warning.className = "panel panel-pad";
+      warning.setAttribute("role", "alert");
+      warning.innerHTML = '查单组件未加载 <button type="button" class="btn secondary">重新加载</button>';
+      form.hidden = true;
+      form.before(warning);
+      warning.querySelector("button").onclick = () => {
+        captureSubmitDraft();
+        warning.remove();
+        void renderSubmit();
+      };
     }
   } finally {
     if(form.isConnected)form.closest(".grid-2").style.visibility="";
@@ -1709,7 +1690,7 @@ function bindSubmit() {
     if (busyOperations.has(submitButton)) return;
     const submitForm=event.currentTarget;
     const receipts = submitForm.receipts;
-    if ((state.user.receipt_scan && !receipts && !submitForm.dataset.manual) || receipts?.busy()) return;
+    if ((state.user.receipt_scan && !receipts) || receipts?.busy()) return;
     const scanned = receipts ? receipts.selection() : null;
     if (scanned === false) return;
     const form = new FormData(submitForm);
@@ -4449,7 +4430,7 @@ function bindCommon() {
     logout.addEventListener("click", async () => {
       invalidatePage({ clearIdentity: true });
       await api("/api/logout", { method: "POST" }).catch(() => null);
-      state.manualFor = null; state.user = null;
+      state.user = null;
       navigate("/login");
     });
   }

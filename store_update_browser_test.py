@@ -127,13 +127,10 @@ def check(browser, base, users, width):
     print(width, "failed submission, retry with same key, two addresses once and safe reload")
 
     load()
-    page.get_by_text("改用手工填写", exact=True).click()
-    page.fill("#store_order_no", "0"*20+"7")
-    page.select_option("[data-item-category]", "合成商品")
-    page.select_option("[data-item-product]", "DEMO-PRODUCT")
+    page.fill(".re-code input", "0"*20+"7")
     page.evaluate("document.activeElement.blur()")
     pending()
-    assert page.input_value("#store_order_no") == "0"*20+"7"
+    assert page.input_value(".re-code input") == "0"*20+"7"
     load("/returns/new")
     page.fill("#returnRemark", "模拟退货")
     page.locator("#returnRemark").blur()
