@@ -58,10 +58,10 @@
 .re-recipient h2{margin:0;font-size:18px}
 .re-recipient .trial-fill{margin:0}
 .re-extras{grid-column:1/-1;min-width:0;border:1px solid #d8e2ef;border-radius:12px;background:#fff;--re-blue:#075fca}
-.re-extras summary{display:flex;align-items:center;gap:8px;min-height:50px;padding:0 14px;cursor:pointer;font-size:15px;list-style:none}
+.re-extras summary{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;min-height:50px;padding:0 14px;cursor:pointer;font-size:15px;list-style:none}
 .re-extras summary::-webkit-details-marker{display:none}
 .re-extras summary span{margin-left:auto;font-size:14px;color:#496586}
-.re-extras summary::after{content:"";width:7px;height:7px;border:solid #557294;border-width:0 2px 2px 0;transform:rotate(45deg);margin:-4px 2px 0 4px}
+.re-extras summary::after{grid-area:1/3;content:"";width:7px;height:7px;border:solid #557294;border-width:0 2px 2px 0;transform:rotate(45deg);margin:-4px 2px 0 4px}
 .re-extras[open] summary::after{transform:rotate(225deg);margin-top:4px}
 .re-extras[open] summary{background:#f2f7ff;color:#154d88;border-radius:12px 12px 0 0}
 .re-extras .re-line{padding:7px 0}
@@ -119,3 +119,18 @@
 .re-check.error{color:#96291e;background:#fff1ec}
 
 .re-check{white-space:pre-line}.re-sku .re-count button{border-radius:8px}.re-sku .re-count{gap:4px}
+
+.re-extras summary .re-gift-preview{grid-column:1/-1;overflow-wrap:anywhere;font-size:13px;line-height:1.5;color:#12559b}
+.re-extras summary:has(.re-gift-preview:not(:empty)){padding-block:10px}
+.re-cards{display:grid;gap:16px;min-width:0}
+.re-destination{min-width:0;grid-template-columns:minmax(0,1fr)}
+.re-destination header strong,.re-first strong{font-size:16px;color:#154d88;overflow-wrap:anywhere}
+.re-first small{margin-top:-8px;color:#526884}
+.re-note .textarea,#shipmentForm:has(.receipt-entry) #remark{min-height:68px;font-size:16px}
+.re-destination .re-gift-options .re-count input{width:clamp(42px,13vw,74px)}
+@media(max-width:520px){
+  .re-destination{padding:12px}
+  .re-destination .re-extras summary{padding-inline:10px;font-size:14px}
+  .re-destination .re-extras .re-line{margin:0 9px;gap:6px}
+  .re-destination .re-extras .re-count button{width:38px}
+}

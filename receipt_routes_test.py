@@ -62,11 +62,14 @@ class ReceiptRoutes(unittest.TestCase):
                 return dict(recipient_name="演练",phone="13800000000",address="演练地址",
                     gifts=[dict(barcode="GIFT",quantity=1)],
                     items=[dict(barcode="DEMO-PRODUCT",quantity=qty)])
-            payload=dict(draft(ticket),settlement="delegated",extra_addresses=[portion(2),portion(1)],
+            payload=dict(draft(ticket),settlement="delegated",remark="首件礼袋",
+                         extra_addresses=[dict(portion(2),remark="第二包独立包装"),dict(portion(1),remark="")],
                          gifts=[dict(barcode="GIFT",quantity=2)])
             create=lambda x:self.db.create_shipment(self.other,x)
             for invalid in ([portion(6)],[portion(2),dict(portion(1),phone="x")],
-                    [portion(1),portion(1),portion(1)], [dict(portion(1),items=[])]):
+                    [portion(1),portion(1),portion(1)], [dict(portion(1),items=[])],
+                    [portion(1),dict(portion(1),remark=None)],
+                    [dict(portion(1),remark="长"*501)],[dict(portion(1),other="x")]):
                 with self.assertRaises(AppError):
                     create(dict(payload,extra_addresses=invalid))
                 self.assertFalse(self.db.list_shipments(self.other,{}))
@@ -78,6 +81,10 @@ class ReceiptRoutes(unittest.TestCase):
                 p.lookup(self.db,self.user,{"sn":FIRST})
             batch=self.db.list_shipments_page(self.other,{},page=1,page_size=20)["shipments"]
             self.assertEqual(len(batch),3)
+            self.assertEqual({r["distribution"]["index"]:r["remark"] for r in batch},
+                             {1:"首件礼袋",2:"第二包独立包装",3:""})
+            with self.assertRaises(AppError):
+                create(dict(payload,extra_addresses=[dict(portion(2),remark="变更"),portion(1)]))
             self.assertTrue(all(r["distribution"]["delegated"] for r in batch))
             self.assertEqual(len({r["distribution"]["group"] for r in batch}),1)
             self.assertFalse(self.db.list_shipments(self.user,{}))
@@ -89,6 +96,22 @@ class ReceiptRoutes(unittest.TestCase):
             self.assertEqual(sum(x["quantity"] for r in rows for x in r["items"]),9)
             self.assertNotIn("138000",str(rows))
             self.assertNotIn(FIRST,str(rows))
+            self.assertNotIn("独立包装",str(rows))
+
+    def test_split_legacy_note(self):
+        data=sample()
+        def query(account,key,value,deadline):
+            return [data[value]] if account=="demo-1" and value in data else []
+        with patch.object(p,"_query",side_effect=query):
+            ticket=p.lookup(self.db,self.user,{"sn":FIRST})
+            for line in ticket["lines"]:
+                line["quantity"]=line["available"]
+            extra=dict(recipient_name="模拟",phone="13800000000",address="模拟地址",
+                       items=[dict(barcode="DEMO-PRODUCT",quantity=1)],gifts=[])
+            payload=dict(draft(ticket),remark="旧版共用",extra_addresses=[extra])
+            self.db.create_shipment(self.user,payload)
+            batch=self.db.list_shipments(self.user,{})
+            self.assertEqual([r["remark"] for r in batch],["旧版共用","旧版共用"])
 
     def test_identity_map(self):
         os.environ["SCENTPOOL_ITEM_LINKS"]=json.dumps({"solo":{"LOCAL":["11","DEMO-PRODUCT"]}})
