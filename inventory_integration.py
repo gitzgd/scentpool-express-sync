@@ -758,6 +758,52 @@ def manual_evidence(store_id, reference):
     return refs
 
 
+def first_trace(row,now):
+    """Earliest verified carrier movement for the current label. No free text or guessed time."""
+    from datetime import datetime, timedelta, timezone
+    if not row["tracking_no"] or not row["tracking_raw"] or row["booking_status"]!="已出单":
+        return ""
+    try:
+        data=json.loads(row["tracking_raw"])
+        if str(data.get("nu"))!=row["tracking_no"] or str(data.get("status"))!="200":
+            return ""
+        start=datetime.fromisoformat(row["created_at"])
+        cn=timezone(timedelta(hours=8))
+        times=[]
+        for e in data.get("data") or []:
+            if e.get("status") not in {"揽收","已揽收","收件","运输","在途","运输中","派件","派送","派送中","签收","已签收"}:
+                continue
+            at=datetime.fromisoformat(e.get("ftime") or e.get("time"))
+            if at.tzinfo is None:
+                at=at.replace(tzinfo=cn)
+            if start<=at<=now:
+                times.append(at)
+        return min(times).astimezone(cn).isoformat(timespec="seconds") if times else ""
+    except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):
+        return ""
+
+
+def audit_returns(conn,since):
+    # Carrier delivery is evidence to inspect, never an inventory receipt.
+    records=conn.execute("""SELECT r.id,r.store_id,r.created_at,r.updated_at,r.status,r.tracking_signed_at
+        FROM return_orders r JOIN stores s ON s.id=r.store_id
+        WHERE s.kind='store' AND (substr(r.created_at,1,10)>=? OR substr(r.updated_at,1,10)>=?)
+        ORDER BY r.id LIMIT 1001""",(since,since)).fetchall()
+    if len(records)>1000:
+        raise AppError("退回记录超出核对范围。",413)
+    out=[]
+    for r in records:
+        lines=conn.execute("""SELECT product_barcode barcode,product_name name,SUM(quantity) quantity
+            FROM return_items WHERE return_order_id=? GROUP BY product_barcode,product_name
+            ORDER BY product_barcode,product_name LIMIT 501""",(r["id"],)).fetchall()
+        if len(lines)>500:
+            raise AppError("退回商品超出核对范围。",413)
+        out.append(dict(id=r["id"],store_id=r["store_id"],created_at=r["created_at"],
+                        updated_at=r["updated_at"],signed=r["status"]=="已签收" or bool(r["tracking_signed_at"]),
+                        items=[dict(i) for i in lines]))
+    return out
+
+
 def receipt_audit(db, authorization):
     """Short, read-only window for store stock review. No labels, addresses or receipt numbers."""
     from datetime import datetime, timedelta
@@ -781,6 +827,7 @@ def receipt_audit(db, authorization):
                 ORDER BY s.order_date,s.id LIMIT 3001""",(since,)).fetchall()
             if len(rows)>3000:
                 raise AppError("超出核对范围。",413)
+            returns=audit_returns(conn,since)
             legacy=json.loads(os.getenv("SCENTPOOL_RECEIPT_EXTENSION","{}")).get("legacy") if os.getenv("SCENTPOOL_AUDIT_DIGEST") else None
             for row in rows:
                 state=shipment_state(conn,row)
@@ -801,6 +848,27 @@ def receipt_audit(db, authorization):
                     item["settlement_store_id"]=legacy["target"]
                     item["receipt_allocations"]=legacy["allocations"]
                 item["created_at"] = row["created_at"]
+                item["first_valid_trace_at"]=first_trace(row,now)
+                if item.get("receipt_allocations"):
+                    # Only the date prefix is a hint for bounded historical lookups.
+                    # The ERP checks the original account + UID before attributing any quantity.
+                    prior=conn.execute("""SELECT a.sn, a.barcode, a.ticket_uid,
+                        COALESCE((SELECT SUM(b.quantity) FROM receipt_allocations b
+                           JOIN shipments x ON x.id=b.shipment_id WHERE b.account=a.account
+                           AND b.ticket_uid=a.ticket_uid AND b.barcode=a.barcode
+                           AND x.order_date<? AND x.status!='已取消'),0) prior_qty
+                        FROM receipt_allocations a WHERE a.shipment_id=?
+                        ORDER BY a.account,a.ticket_uid,a.barcode""",(since,row["id"])).fetchall()
+                    for allocation,evidence in zip(item["receipt_allocations"],prior):
+                        if (allocation["ticket_uid"],allocation["barcode"])!=(evidence["ticket_uid"],evidence["barcode"]):
+                            raise AppError("小票分配数据不一致。",409)
+                        allocation["prior_qty"]=evidence["prior_qty"]
+                        sn=evidence["sn"]
+                        if re.fullmatch("20[0-9]{19}",sn):
+                            allocation["day_hint"]=sn[:4]+"-"+sn[4:6]+"-"+sn[6:8]
+                for field in ("original_shipment_id","related_return_id"):
+                    if state.get(field):
+                        item[field]=state[field]
                 if item["shipment_type"] == "standard" and not item.get("receipt_allocations"):
                     item["manual_refs"] = manual_evidence(row["store_id"], row["store_order_no"])
                     gifts = {r[0] for r in conn.execute(
@@ -809,6 +877,6 @@ def receipt_audit(db, authorization):
                     for product in item["items"]:
                         product["gift"] = product["barcode"] in gifts
                 result.append(item)
-        return dict(version=1,stamp=now.strftime("%Y-%m-%d %H:%M:%S"),since=since,shipments=result)
+        return dict(version=1,stamp=now.strftime("%Y-%m-%d %H:%M:%S"),since=since,shipments=result,returns=returns)
     finally:
         SLOTS.release()

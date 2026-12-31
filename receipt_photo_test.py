@@ -83,6 +83,31 @@ class ReceiptChecks(unittest.TestCase):
         for text in ("示例地址", number, "13800000000", "store_order_no"):
             self.assertNotIn(text,str(row))
 
+    def test_logistics_projection(self):
+        from inventory_integration import first_trace, receipt_audit
+        from datetime import datetime
+        import json, hashlib
+        now = datetime.fromisoformat("2026-01-04T21:00:00+08:00")
+        row=dict(tracking_no="A",booking_status="已出单",created_at="2026-01-02T19:00:00+08:00")
+        raw=dict(status="200",nu="A",data=[dict(status="派件",time="2026-01-04 10:00:00"),
+            dict(status="揽收",ftime="2026-01-03 08:00:00"),dict(status="已下单",time="2026-01-02 20:00:00")])
+        row["tracking_raw"]=json.dumps(raw)
+        self.assertEqual(first_trace(row,now),"2026-01-03T08:00:00+08:00")
+        for update in [dict(booking_status="排队中"),dict(tracking_no="B"),
+                       dict(tracking_raw="{"),dict(created_at="2026-01-04T20:10:00+08:00"),
+                       dict(tracking_raw=json.dumps(dict(raw,data=[raw['data'][-1]])))]:
+            self.assertFalse(first_trace(dict(row,**update),now))
+        self.db.create_return_order(self.user,dict(tracking_no="YT123456789101",remark="演练私密内容",
+            items=[dict(barcode="DEMO-PRODUCT",quantity=2)]))
+        token="z"*64
+        with patch.dict(os.environ,SCENTPOOL_AUDIT_DIGEST=hashlib.sha256(token.encode()).hexdigest()):
+            r,=receipt_audit(self.db,["Bearer "+token])["returns"]
+        self.assertEqual(set(r),{"id","store_id","created_at","updated_at","signed","items"})
+        self.assertEqual(r["items"][0]["quantity"],2)
+        self.assertFalse(r["signed"])
+        self.assertNotIn("私密",str(r))
+        self.assertNotIn("YT123456789101",str(r))
+
     def test_relay(self):
         req = Mock(headers=Message())
         req.headers["Content-Type"] = "image/jpeg"
