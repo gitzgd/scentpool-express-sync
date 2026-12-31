@@ -743,6 +743,15 @@ def serve_label(handler, db, sid):
         server.LABEL_BATCH_PRINT_LOCK.release()
 
 
+def manual_evidence(store_id, reference):
+    """Send equality keys only. Arbitrary business references must not leave this service."""
+    text = (reference or "").strip()
+    if not re.fullmatch(r"20[0-9]{18,19}(?:[/、,，]20[0-9]{18,19}){0,7}", text):
+        return []
+    return [dict(length=len(part), digest=hashlib.sha256(
+        f"{store_id}|{part}".encode()).hexdigest()) for part in re.split(r"[/、,，]", text)]
+
+
 def receipt_audit(db, authorization):
     """Short, read-only window for store stock review. No labels, addresses or receipt numbers."""
     from datetime import datetime, timedelta
@@ -785,6 +794,14 @@ def receipt_audit(db, authorization):
                             f"{row['store_id']}|{row['store_order_no']}".encode()).hexdigest())):
                     item["settlement_store_id"]=legacy["target"]
                     item["receipt_allocations"]=legacy["allocations"]
+                item["created_at"] = row["created_at"]
+                if item["shipment_type"] == "standard" and not item.get("receipt_allocations"):
+                    item["manual_refs"] = manual_evidence(row["store_id"], row["store_order_no"])
+                    gifts = {r[0] for r in conn.execute(
+                        "SELECT product_barcode FROM shipment_items WHERE shipment_id=? AND product_category=?",
+                        (row["id"], "赠品"))}
+                    for product in item["items"]:
+                        product["gift"] = product["barcode"] in gifts
                 result.append(item)
         return dict(version=1,stamp=now.strftime("%Y-%m-%d %H:%M:%S"),since=since,shipments=result)
     finally:

@@ -3179,14 +3179,14 @@ class Database:
             store_order_no = "YP-" + secrets.token_hex(8).upper()
         elif not isinstance(raw_items, list) or not raw_items:
             raise AppError("请至少选择一个货品。")
-        elif not special and pospal_receipts.enabled(user) and re.fullmatch(r"[0-9]{16,}|20[0-9 -]{14,}|20[0-9]{6}[0-9A-Za-z -]{10,}", store_order_no):
-            # Preserve ordinary local references. Revalidate receipt numbers before committing manual orders.
+        elif not special and pospal_receipts.requires_receipt(store_id):
+            # Allow retrying successful requests submitted before this release.
             if request_key:
                 with self.connect_readonly() as check:
                     replay = self._previous_shipment(check, user, store_id, request_key, digest)
                 if replay is not None:
                     return replay
-            pospal_receipts.verify_number(user, store_order_no)
+            raise AppError("该门店普通寄件须先查小票。请用门店账号输入单据号或拍小票，核对商品后提交。", 409)
 
         now = now_text()
         order_date = now[:10]

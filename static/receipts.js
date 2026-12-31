@@ -455,7 +455,7 @@ window.ReceiptEntry = (() => {
       lock(value) { locked = value; root.inert = value; destinations.inert=value; extras.inert=value || pending; },
       selection() {
         if (!splitOK || !scans.length || scans.some(t => !t.lines.some(l => l.quantity))) {
-          message("每张小票至少寄一件，不寄的请移除。", true);
+          message(scans.length ? "每张小票至少寄一件，不寄的请移除。" : "请先拍小票或输入单据号查询。", true);
           root.scrollIntoView({block:"start"});
           return false;
         }

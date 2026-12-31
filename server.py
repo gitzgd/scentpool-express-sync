@@ -1165,6 +1165,8 @@ class Handler(RequestReadLimitsMixin, BaseHTTPRequestHandler):
             stores = DB.list_stores(include_inactive=include_inactive)
             if user["role"] == "staff":
                 stores = [row for row in stores if row["id"] == user["store_id"]]
+            if user["role"] == "admin":
+                stores = [dict(s, receipt_required=pospal_receipts.requires_receipt(s["id"])) for s in stores]
             self.send_json({"stores": stores})
             return
 
