@@ -89,6 +89,9 @@ def check(browser, base, users, width):
                            ["模拟第二地址", "13900000000", "合成分寄地点" * 10]):
         node.fill(value)
     page.locator(".re-delivery-lines [data-step='1']").first.click()
+    page.locator(".re-destination .re-extras summary").click()
+    page.locator(".re-destination [data-gift] input").first.fill("3")
+    page.locator(".re-destination .re-note textarea").fill("模拟独立备注" * 50)
     page.evaluate("document.activeElement.blur()")
     snapshot = "()=>Array.from(document.querySelectorAll('form input,form select,form textarea'),x=>x.value)"
     before = page.evaluate(snapshot)
@@ -122,6 +125,9 @@ def check(browser, base, users, width):
     updated()
     assert len(writes) == 2 and writes[0] == writes[1]
     assert len(writes[0]["extra_addresses"]) == 1 and writes[0]["settlement"] == "delegated"
+    extra = writes[0]["extra_addresses"][0]
+    assert extra["remark"] == "模拟独立备注" * 50 and writes[0]["remark"] == "验收备注" * 25
+    assert extra["gifts"][0]["quantity"] == 3 and writes[0]["gifts"][0]["quantity"] == 4
     with server.DB.connect_readonly() as conn:
         assert conn.execute("SELECT COUNT(*) FROM shipments").fetchone()[0] == 2
     print(width, "failed submission, retry with same key, two addresses once and safe reload")

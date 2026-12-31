@@ -48,47 +48,82 @@ window.ReceiptEntry = (() => {
     root.after(receiver);
     const fill=form.querySelector("[data-recipient-action]");
     if(fill)receiver.append(fill);
-    const gifts = giftCatalog.map(({barcode,name,spec})=>({barcode,name,spec,quantity:0}));
-    const selectedGifts = () => gifts.filter(g=>g.quantity).map(({barcode,quantity})=>({barcode,quantity}));
-    const extras = document.createElement("details");
-    extras.className = "re-extras";
-    extras.innerHTML = `<summary><strong>加赠商品</strong><span aria-live="polite"></span></summary>
-      <div class="re-gift-options">${gifts.map((g,i)=>{
-        const name=escapeHtml(g.name);
-        return `<div class="re-line" data-gift="${i}">
-          <div><b>${name}</b>${g.spec?`<small>${escapeHtml(g.spec)}</small>`:""}<small class="re-gift-sale"></small></div>
-          <div class="re-count">
-            <button type="button" data-step="-1" aria-label="少送一件 ${name}" disabled>−</button>
-            <input type="text" inputmode="numeric" aria-label="${name} 加赠数量" autocomplete="off" value="0">
-            <button type="button" data-step="1" aria-label="多送一件 ${name}">+</button>
-          </div>
-        </div>`;
-      }).join("")}</div>
-      <div role="alert" class="re-gift-error"></div>`;
     const remark=form.querySelector("#remark");
-    if(gifts.length)remark.closest(".field").before(extras);
+    const noteField=remark.closest(".field");
+    remark.maxLength=500;
     remark.placeholder="寄送要求（选填）";
-    function setGift(e) {
-      const el=e.target.closest("[data-gift]");
-      if(!el || locked || pending)return;
-      const g=gifts[el.dataset.gift], box=el.querySelector("input");
-      const step=Number(e.target.dataset.step||0);
-      const text=step?String(g.quantity+step):box.value.normalize("NFKC").trim();
-      const valid=/^[0-9]{0,6}$/.test(text);
-      extras.querySelector(".re-gift-error").textContent=valid?"":"加赠数量请填 0 至 999999 的整数。";
-      if(!valid){box.value=g.quantity;box.select();return;}
-      g.quantity=Number(text);
-      if(step || text)box.value=g.quantity;
-      el.querySelector('[data-step="-1"]').disabled=!g.quantity;
-      el.querySelector('[data-step="1"]').disabled=g.quantity>=999999;
-      el.classList.toggle("re-chosen",g.quantity>0);
-      totals();
+    const giftRows = list => list.map(({barcode,quantity})=>({barcode,quantity}));
+    function giftPicker() {
+      const gifts = giftCatalog.map(({barcode,name,spec})=>({barcode,name,spec,quantity:0}));
+      const selected = () => gifts.filter(g=>g.quantity);
+      const extras = document.createElement("details");
+      extras.className = "re-extras";
+      extras.innerHTML = `<summary><strong>加赠商品</strong><span aria-live="polite"></span><small class="re-gift-preview"></small></summary>
+        <div class="re-gift-options">${gifts.map((g,i)=>{
+          const name=escapeHtml(g.name);
+          return `<div class="re-line" data-gift="${i}">
+            <div><b>${name}</b>${g.spec?`<small>${escapeHtml(g.spec)}</small>`:""}<small class="re-gift-sale"></small></div>
+            <div class="re-count">
+              <button type="button" data-step="-1" aria-label="少送一件 ${name}" disabled>−</button>
+              <input type="text" inputmode="numeric" aria-label="${name} 加赠数量" autocomplete="off" value="0">
+              <button type="button" data-step="1" aria-label="多送一件 ${name}">+</button>
+            </div>
+          </div>`;
+        }).join("")}</div>
+        <div role="alert" class="re-gift-error"></div>`;
+      function setGift(e) {
+        const el=e.target.closest("[data-gift]");
+        if(!el || locked || pending)return;
+        const g=gifts[el.dataset.gift], box=el.querySelector("input");
+        const step=Number(e.target.dataset.step||0);
+        const text=step?String(g.quantity+step):box.value.normalize("NFKC").trim();
+        const valid=/^[0-9]{0,6}$/.test(text);
+        extras.querySelector(".re-gift-error").textContent=valid?"":"加赠数量请填 0 至 999999 的整数。";
+        if(!valid){box.value=g.quantity;box.select();return;}
+        g.quantity=Number(text);
+        if(step || text)box.value=g.quantity;
+        el.querySelector('[data-step="-1"]').disabled=!g.quantity;
+        el.querySelector('[data-step="1"]').disabled=g.quantity>=999999;
+        el.classList.toggle("re-chosen",g.quantity>0);
+        totals();
+      }
+      extras.addEventListener("click",e=>{if(e.target.closest("[data-step]"))setGift(e);});
+      extras.addEventListener("input",setGift);
+      extras.addEventListener("focusin",e=>{if(e.target.tagName==="INPUT")e.target.select();});
+      extras.addEventListener("focusout",e=>{if(e.target.tagName==="INPUT"&&!e.target.value.trim())e.target.value="0";});
+      extras.addEventListener("keydown",e=>{if(e.target.tagName==="INPUT"&&e.key==="Enter"){e.preventDefault();e.target.blur();}});
+      function update(label, assigned) {
+        const list=selected(), count=list.reduce((n,g)=>n+g.quantity,0);
+        extras.querySelector("summary strong").textContent=label;
+        extras.querySelector("summary span").textContent=count?`${list.length} 款 · ${count} 件`:`选填 · ${gifts.length} 款`;
+        extras.querySelector(".re-gift-preview").textContent=list.map(g=>g.name+" × "+g.quantity).join("、");
+        extras.querySelectorAll("[data-gift]").forEach(el=>{
+          const sales=assigned(gifts[el.dataset.gift].barcode);
+          el.querySelector(".re-gift-sale").textContent=sales?`本地址小票已含 ${sales} 件`:"";
+        });
+        return count;
+      }
+      return {extras,selected,update};
     }
-    extras.addEventListener("click",e=>{if(e.target.closest("[data-step]"))setGift(e);});
-    extras.addEventListener("input",setGift);
-    extras.addEventListener("focusin",e=>{if(e.target.tagName==="INPUT")e.target.select();});
-    extras.addEventListener("focusout",e=>{if(e.target.tagName==="INPUT"&&!e.target.value.trim())e.target.value="0";});
-    extras.addEventListener("keydown",e=>{if(e.target.tagName==="INPUT"&&e.key==="Enter"){e.preventDefault();e.target.blur();}});
+    const primary=giftPicker(), extras=primary.extras;
+    const first=document.createElement("div");
+    first.className="re-first field full";
+    noteField.before(first);
+    if(giftCatalog.length)noteField.before(extras);
+    // The existing API receives the combined gift quantities and the exact allocation
+    // for each extra address. Only the unallocated remainder belongs to address 1.
+    function giftTotals(){
+      const grouped=new Map();
+      for(const picker of [primary,...places.map(p=>p.picker)]){
+        for(const g of picker.selected()){
+          const prev=grouped.get(g.barcode);
+          if(prev)prev.quantity+=g.quantity;
+          else grouped.set(g.barcode,{...g});
+        }
+      }
+      return [...grouped.values()];
+    }
+    const selectedGifts=()=>giftRows(giftTotals());
     let scans = [], pending = false, locked = false, closeCamera, serial = 0;
     let unresolved = false, processingPhoto = false, stopPhoto;
     let choosingFile = false, startingCamera = false;
@@ -132,12 +167,12 @@ window.ReceiptEntry = (() => {
 
     const destinations=document.createElement("section");
     destinations.className="re-destinations field full";
-    destinations.innerHTML=`<div class="re-first"></div><div class="re-cards"></div>
+    destinations.innerHTML=`<div class="re-cards"></div>
       <button type="button" class="btn secondary" data-split>＋ 拆分快递地址</button>
       <div class="re-check" role="status"></div>`;
-    remark.closest(".field").before(destinations);
+    noteField.after(destinations);
     const split=destinations.querySelector("[data-split]"), cards=destinations.querySelector(".re-cards");
-    const check=destinations.querySelector(".re-check"), first=destinations.querySelector(".re-first");
+    const check=destinations.querySelector(".re-check");
     const settlement=root.querySelector(".re-settlement");
     const places=[];
     let splitOK=true, signature="", choices=[];
@@ -149,40 +184,45 @@ window.ReceiptEntry = (() => {
         <div class="re-contact"><label>姓名<input class="input" maxlength="100" required autocomplete="off"></label>
         <label>联系电话<input class="input" inputmode="tel" maxlength="80" required autocomplete="off"></label></div>
         <label>快递地址<textarea class="textarea" maxlength="1000" rows="2" required autocomplete="off"></textarea></label>
-        <div class="re-delivery-lines"></div>`;
-      const place={card,qty:new Map(),fields:card.querySelectorAll(".re-contact input,textarea")};
+        <div class="re-delivery-lines"></div>
+        <label class="re-note"><span></span><textarea class="textarea" maxlength="500" rows="2" placeholder="寄送要求（选填）" autocomplete="off"></textarea></label>`;
+      const picker=giftPicker(), note=card.querySelector(".re-note textarea");
+      if(giftCatalog.length)card.querySelector(".re-note").before(picker.extras);
+      const place={card,picker,note,qty:new Map(),fields:card.querySelectorAll(".re-contact input,textarea")};
       places.push(place);
       cards.appendChild(card);
       signature="";
       card.querySelector("header button").onclick=()=>{
         if(locked||pending)return;
-        if(([...place.fields].some(f=>f.value)||[...place.qty.values()].some(Boolean)) &&
-          !confirm("移除这个地址？已分配的商品将回到地址 1。"))return;
+        if((picker.selected().length||[...place.fields].some(f=>f.value)||[...place.qty.values()].some(Boolean)) &&
+          !confirm(`移除地址 ${places.indexOf(place)+2}？小票商品退回地址 1，本地址的赠品和备注将删除。`))return;
         places.splice(places.indexOf(place),1);
         card.remove();totals();
       };
       totals();
-      place.fields[0].focus();
+      place.fields[0].focus({preventScroll:true});
+      place.fields[0].scrollIntoView({block:"center"});
     }
     split.onclick=makeCard;
-    function distribute(items,picked,count,left,added) {
+    function distribute(items,count,left,added) {
       splitOK=true;
       if(settlement)settlement.disabled=locked||pending||processingPhoto||scans.length>0||!camera.hidden;
       destinations.hidden=!scans.length&&!places.length;
       split.disabled=locked||pending||count<=places.length+1||places.length>=9;
       receiver.querySelector("h2").textContent=places.length?"地址 1 · 收件信息":"收件信息";
+      noteField.querySelector("label").textContent=places.length?"地址 1 备注":"备注";
+      const remaining=barcode=>(items.get(barcode)?.quantity||0)-places.reduce((n,p)=>n+(p.qty.get(barcode)||0),0);
+      const firstGifts=primary.update(places.length?"地址 1 加赠":"加赠商品",remaining);
       if(!places.length){first.replaceChildren();check.textContent="";return;}
-      choices=[...Array.from(items,([barcode,x])=>({barcode,...x,gift:false,key:"s"+barcode})),
-        ...picked.map(x=>({...x,gift:true,key:"g"+x.barcode}))];
-      const fingerprint=JSON.stringify(choices.map(x=>x.key));
-      const sum=(p,g)=>choices.reduce((n,x)=>n+(x.gift===g?(p.qty.get(x.key)||0):0),0);
+      choices=Array.from(items,([barcode,x])=>({barcode,...x,key:barcode}));
+      const fingerprint=JSON.stringify(choices.map(x=>[x.key,x.name,x.quantity]));
       for(const [i,p] of places.entries()){
         if(fingerprint!==signature) {
           const keep=new Set(choices.map(x=>x.key));
           for(const k of p.qty.keys())if(!keep.has(k))p.qty.delete(k);
           const box=p.card.querySelector(".re-delivery-lines");
           box.innerHTML=choices.map((x,j)=>`<div class="re-sku" data-sku="${j}">
-            <span>${x.gift?"加赠 · ":""}${escapeHtml(x.name)}</span>
+            <span>${escapeHtml(x.name)}</span>
             <div class="re-count"><button type="button" data-step="-1" aria-label="减少分配">−</button>
             <input inputmode="numeric" aria-label="分配 ${escapeHtml(x.name)}" value="${p.qty.get(x.key)||0}">
             <button type="button" data-step="1" aria-label="增加分配">+</button></div></div>`).join("");
@@ -200,23 +240,26 @@ window.ReceiptEntry = (() => {
             for(const b of el.parentNode.querySelectorAll("button"))b.onclick=()=>change((p.qty.get(x.key)||0)+Number(b.dataset.step));
           });
         }
-        const subtotal=sum(p,false);
+        const subtotal=choices.reduce((n,x)=>n+(p.qty.get(x.key)||0),0);
+        const bonus=p.picker.update(`地址 ${i+2} 加赠`,barcode=>p.qty.get(barcode)||0);
+        p.card.querySelector(".re-note span").textContent=`地址 ${i+2} 备注`;
         if(!subtotal)splitOK=false;
-        p.card.querySelector("strong").textContent=`地址 ${i+2} · ${subtotal} 件${sum(p,true)?" + 赠 "+sum(p,true):""}`;
+        p.card.querySelector("header strong").textContent=`地址 ${i+2} · ${subtotal} 件${bonus?" + 赠 "+bonus+" 件":""}`;
       }
       signature=fingerprint;
       let remain=0,more=false;
-      first.innerHTML=`<strong>地址 1 · 剩余商品自动分配</strong>`+choices.map((x,j)=>{
-        const free=x.quantity-places.reduce((n,p)=>n+(p.qty.get(x.key)||0),0);
+      const lines=choices.map((x,j)=>{
+        const free=remaining(x.barcode);
         for(const p of places){
           const el=p.inputs[j];
           el.previousElementSibling.disabled=!p.qty.get(x.key);
           el.nextElementSibling.disabled=free<=0;
         }
         if(free<0)more=true;
-        if(!x.gift)remain+=free;
-        return `<div class="re-sku"><span>${x.gift?"加赠 · ":""}${escapeHtml(x.name)}</span><b>× ${free}</b></div>`;
+        remain+=free;
+        return `<div class="re-sku"><span>${escapeHtml(x.name)}</span><b>× ${free}</b></div>`;
       }).join("");
+      first.innerHTML=`<strong>地址 1 · ${remain} 件${firstGifts?" + 赠 "+firstGifts+" 件":""}</strong><small>剩余商品自动分配</small>`+lines;
       splitOK=splitOK&&!more&&remain>0;
       const prior=scans.flatMap(t=>t.lines).reduce((n,l)=>n+l.allocated,0);
       check.classList.toggle("error",!splitOK);
@@ -228,9 +271,9 @@ window.ReceiptEntry = (() => {
       const data={};
       if(settlement?.value==="delegated")data.settlement="delegated";
       if(places.length)data.extra_addresses=places.map(p=>{
-        const rows=gift=>choices.filter(x=>x.gift===gift&&p.qty.get(x.key)>0)
+        const rows=choices.filter(x=>p.qty.get(x.key)>0)
           .map(x=>({barcode:x.barcode,quantity:p.qty.get(x.key)}));
-        return {recipient_name:p.fields[0].value.trim(),phone:p.fields[1].value.trim(),address:p.fields[2].value.trim(),items:rows(false),gifts:rows(true)};
+        return {recipient_name:p.fields[0].value.trim(),phone:p.fields[1].value.trim(),address:p.fields[2].value.trim(),items:rows,gifts:giftRows(p.picker.selected()),remark:p.note.value.trim()};
       });
       return data;
     }
@@ -244,22 +287,23 @@ window.ReceiptEntry = (() => {
         const prior = items.get(l.barcode);
         items.set(l.barcode, { name:l.name, quantity:l.quantity + (prior?.quantity || 0) });
       }
-      const picked = gifts.filter(g=>g.quantity);
-      const added = picked.reduce((n,g)=>n+g.quantity,0);
-      const total = count+added;
-      distribute(items,picked,count,left,added);
-      extras.querySelector("summary span").textContent = added ? `${picked.length} 款 · ${added} 件` : `选填 · ${gifts.length} 款`;
-      extras.querySelectorAll("[data-gift]").forEach(el=>{
-        const sales = items.get(gifts[el.dataset.gift].barcode)?.quantity || 0;
-        el.querySelector(".re-gift-sale").textContent=sales?`小票已选 ${sales} 件`:"";
-      });
+      const picked=giftTotals();
+      const added=picked.reduce((n,g)=>n+g.quantity,0);
+      const total=count+added;
+      distribute(items,count,left,added);
+      if(picked.some(g=>g.quantity>999999)){
+        splitOK=false;
+        check.classList.add("error");
+        check.textContent="同款赠品合计不能超过 999999 件。";
+      }
       $(".re-tally").hidden = !scans.length;
-      $(".re-tally").innerHTML = `<b>${scans.length} 张小票 · 合寄 ${total} 件</b><span>${added?`含加赠 ${added} 件`:""}${added&&left?" · ":""}${left?`本次不寄 ${left} 件`:""}</span>`;
+      $(".re-tally").innerHTML = `<b>${scans.length} 张小票 · ${places.length?"分寄":"合寄"} ${total} 件</b><span>${added?`含加赠 ${added} 件`:""}${added&&left?" · ":""}${left?`本次不寄 ${left} 件`:""}</span>`;
       const kinds = new Set([...items.keys(), ...picked.map(g=>g.barcode)]).size;
       const rows = list => `<ul class="summary-list">${list.map(row=>`<li><strong>${escapeHtml(row.name)}</strong><span class="count-pill">× ${row.quantity}</span></li>`).join("")}</ul>`;
       const detail = (count ? rows(Array.from(items.values())) : '<p class="muted">查询小票后，在这里核对商品和数量。</p>') +
         (added ? `<div class="re-extra-summary"><b>额外赠送 · ${added} 件</b>${rows(picked)}</div>` : "");
-      summary.innerHTML = `<div class="section-title"><h2>合寄明细</h2><span class="count-pill">${kinds} 款 · ${total} 件</span></div>${detail}`;
+      summary.innerHTML = `<div class="section-title"><h2>${places.length?"分寄合计":"合寄明细"}</h2><span class="count-pill">${kinds} 款 · ${total} 件</span></div>${detail}`;
+      $(".re-mobile summary").textContent=places.length?"查看分寄合计":"查看合寄明细";
       $(".re-mobile").hidden = !count;
       $(".re-mobile div").innerHTML = detail;
       if (!locked) {

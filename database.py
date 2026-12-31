@@ -3220,8 +3220,8 @@ class Database:
                 raise AppError("这张小票已扫码录单，请从小票入口核对剩余可寄数量。", 409)
             self._validate_shipment_links(conn, store_id, context)
             if not scanned:
-                parcels = [((recipient_name,phone,address),raw_items,[])]
-            for index, (contact, raw_items, allocation_rows) in enumerate(parcels,1):
+                parcels = [((recipient_name,phone,address),raw_items,[],None)]
+            for index, (contact, raw_items, allocation_rows, parcel_note) in enumerate(parcels,1):
                 recipient_name,phone,address=contact
                 if index>1:
                     store_order_no="YP-"+secrets.token_hex(8).upper()
@@ -3261,7 +3261,7 @@ class Database:
                             phone,
                             address,
                             store_order_no,
-                            remark,
+                            remark if parcel_note is None else parcel_note,
                             now,
                             now,
                             shipment_type, context["internal_note"], context["cooperation_subject"],

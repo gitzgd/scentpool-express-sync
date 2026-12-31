@@ -634,21 +634,28 @@ def parcels(conn, rows, gifts, extra, primary):
     left = [list(row) for row in rows]
     rest = Counter(gifts)
     output = []
-    def parcel(contact,selected,bonus):
+    def parcel(contact,selected,bonus,remark=None):
         qty = Counter()
         for row in selected:
             qty[row[4]] += row[-1]
         if not qty:
             raise AppError("每个地址至少分配一件小票商品。")
         items = [{"barcode":k,"quantity":v} for k,v in qty.items()]
-        return contact,add_gifts(conn,items,bonus),selected
+        return contact,add_gifts(conn,items,bonus),selected,remark
+    required = {"recipient_name","address","phone","items","gifts"}
     for index,part in enumerate(extra,2):
-        if (not isinstance(part,dict) or set(part)!={"recipient_name","address","phone","items","gifts"}
+        if (not isinstance(part,dict) or set(part) not in (required, required | {"remark"})
                 or not all(isinstance(part[k],str) for k in ("recipient_name","phone","address"))):
             raise AppError("请检查拆分地址与商品。")
         name,phone,address = (part[k].strip() for k in ("recipient_name","phone","address"))
         if not (0<len(name)<=100 and 0<len(phone)<=80 and re_phone_ok(phone) and 0<len(address)<=1000):
             raise AppError(f"请检查地址 {index} 的收件人、电话和地址。")
+        # Old open forms omitted this key and shared one note. Explicit blank means no note.
+        note = None
+        if "remark" in part:
+            if not isinstance(part["remark"],str) or len(part["remark"].strip()) > 500:
+                raise AppError(f"地址 {index} 的备注请填写 500 字以内的文字。")
+            note = part["remark"].strip()
         bonus = gift_selection(part["gifts"])
         for code,qty in bonus.items():
             if qty>rest[code]:
@@ -664,6 +671,6 @@ def parcels(conn, rows, gifts, extra, primary):
                     selected.append((*row[:-1],take))
             if qty:
                 raise AppError("拆分数量超过本次邮寄，请核对各地址。",409)
-        output.append(parcel((name,phone,address), selected, bonus))
+        output.append(parcel((name,phone,address), selected, bonus, note))
     first=parcel(primary,[tuple(r) for r in left if r[-1]],+rest)
     return [first,*output]
