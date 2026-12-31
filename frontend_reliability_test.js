@@ -17,7 +17,7 @@ function harness() {
     history: { pushState() {}, replaceState() {} }, window: { addEventListener() {} }, navigator: {},
     sessionStorage: { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, String(value)), removeItem: key => storage.delete(key) },
     crypto: { randomUUID: () => "00000000-0000-4000-8000-000000000001" },
-    AbortController, URLSearchParams, FormData, URL, console,
+    AbortController, URLSearchParams, FormData, Blob, URL, console,
     setTimeout: (fn, ms) => { const id = ++serial; timers.set(id, { fn, ms }); return id; }, clearTimeout: id => timers.delete(id),
     fetch: async () => { throw Error("Unexpected network call"); }, confirm: () => true, messages });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "static/special.js"), "utf8"), context);

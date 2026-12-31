@@ -77,6 +77,7 @@ const CATEGORY_COLOR_COUNT = 10;
 const SHIPMENT_PAGE_SIZE = 50;
 const pendingGetRequests = new Map();
 let activeDataLoads = 0;
+let activeWrites = 0;
 let pageEpoch = 0;
 let viewRevision = 0;
 let renderSequence = 0;
@@ -588,8 +589,12 @@ async function api(path, options = {}) {
   if (method === "GET" && pendingGetRequests.has(key)) {
     return pendingGetRequests.get(key);
   }
+  if (method !== "GET") {
+    activeWrites++;
+    try { return await apiRequest(path, options); }
+    finally { activeWrites--; }
+  }
   const request = apiRequest(path, options);
-  if (method !== "GET") return request;
   pendingGetRequests.set(key, request);
   try {
     return await request;
@@ -1270,6 +1275,7 @@ function pageHead(title, subtitle, extra = "") {
 }
 
 function renderLogin() {
+  window.StoreUpdate?.sync();
   document.getElementById("app").innerHTML = `
     <div class="login-wrap">
       <section class="login-panel">
@@ -1666,12 +1672,12 @@ async function mountReceipts(form) {
       const styles = new Promise((resolve, reject) => {
         const css = document.createElement("link");
         css.rel = "stylesheet";
-        css.href = "/static/receipts.css?v=dist1";
+        css.href = `/static/receipts.css?v=${document.documentElement.dataset.clientRelease}`;
         css.onload = resolve;
         css.onerror = () => { css.remove(); reject(new Error("小票样式未加载")); };
         document.head.append(css);
       });
-      receiptAssets = Promise.all([styles, import("/static/receipts.js?v=dist1")]);
+      receiptAssets = Promise.all([styles, import(`/static/receipts.js?v=${document.documentElement.dataset.clientRelease}`)]);
     }
     await receiptAssets;
     if (form.isConnected && state.user?.receipt_scan) {
@@ -4425,6 +4431,7 @@ function bindProducts() {
 }
 
 function bindCommon() {
+  window.StoreUpdate?.sync();
   bindSubmissionRecovery();
   restoreTrackingTasks(); updateTrackingTaskUi(); scheduleTrackingPoll();
   bindSpecialControls();

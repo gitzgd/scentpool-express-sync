@@ -125,7 +125,7 @@
       });
       deadline = setTimeout(() => fail("相机启动超时，" + fallback), 30000);
 
-      const zxing = await import("./vendor/receipt-zxing-2.3.8.js");
+      const zxing = await import(`./vendor/receipt-zxing-2.3.8.js?v=${document.documentElement.dataset.clientRelease || "1"}`);
       if (!checkPage()) return;
       const decode = frameDecoder(zxing);
       const acquired = await navigator.mediaDevices.getUserMedia({

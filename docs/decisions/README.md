@@ -12,6 +12,8 @@
 
 当前记录：
 
+- [ADR-0015 门店自动更新与录单保护](ADR-0015-store-update.md)
+
 - [ADR-0013 小票合寄与分寄](ADR-0013-receipt-allocation.md) 记录小票和包裹之间的分配、校验和只读核算。
 - [ADR-0012 备货通知与翠湖店本地配送](ADR-0012-inventory-delivery.md) 记录备货、扫码转单、交司机和签收的权限与状态。
 

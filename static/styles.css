@@ -1871,3 +1871,13 @@ tr:last-child td {
 .re-trace summary { color:#0956a7; cursor:pointer; padding:10px 0; }
 .re-trace>div { padding:7px 0; border-top:1px solid var(--line); }
 .re-trace code { font-size:12px; color:#5a6370; }
+
+/* Keep the pending release note in the heading, away from inputs and the keyboard. */
+#storeUpdateNote {
+  display: block;
+  margin-top: 6px;
+  color: #16549b;
+  font-size: 13px;
+  line-height: 1.5;
+  font-weight: 500;
+}
